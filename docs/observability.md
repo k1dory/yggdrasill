@@ -1,8 +1,68 @@
 # Observability: metrics, traces, logs
 
-sandboxd reports on itself three ways: Prometheus metrics on a listener of its own,
-OpenTelemetry traces over OTLP (off by default), and JSON logs that name the trace a line
-belongs to.
+sandboxd reports on itself three ways: JSON logs, Prometheus metrics on a listener of its own,
+and OpenTelemetry traces over OTLP (off by default). Everything below the first section is for a
+cluster; the first section needs nothing but a laptop.
+
+## Locally
+
+`make dev` runs sandboxd with the in-memory store and the fake runtime: no Postgres, no
+Kubernetes. Metrics are on by default (the dev config binds them to `127.0.0.1:9090`); tracing is
+off. Nothing else to configure.
+
+**Follow the errors.** Every failure goes out at level `ERROR` with `err`, a `component` and a
+`kind`, and with `request_id`, `sandbox_id` and `run_id` where they are known. Every 5xx answer
+is one of these lines. Keep the whole log and watch only the errors:
+
+```sh
+make dev 2>&1 | tee var/sandboxd.log | jq -cR 'fromjson? | select(.level=="ERROR")
+  | {time, msg, component, kind, err, request_id, sandbox_id, run_id, trace_id}'
+```
+
+The `request_id` is the `X-Request-Id` a client got back (and the `request_id` in an error
+body), so a failed `curl` or `sandboxctl` call leads to its line:
+
+```sh
+jq -cR 'fromjson? | select(.request_id=="<id from the response>")' var/sandboxd.log
+```
+
+**Is anything failing?** Each ERROR line also counts in `sandboxd_errors_total{component,kind}`:
+
+```sh
+curl -s 127.0.0.1:9090/metrics | grep sandboxd_errors_total
+curl -s 127.0.0.1:9090/metrics | grep -E '^sandboxd_(http_requests_total|sandboxes|runs|run_queue_depth)'
+```
+
+No `sandboxd_errors_total` line at all means nothing has failed since the start. `component` is one of `http`, `store`, `orchestrator`, `kube`, `gateway`, `events`,
+`idempotency`, `registrar`, `credentials`, `ciauth`, `gitsync`, `apply`, `config`, `startup`;
+`kind` is a short fixed name from the code (`internal`, `status_5xx`, `reconcile`, `wake`,
+`lease`...), never an error message. A count that grows is the place to look; the matching lines
+are `select(.component=="..." and .kind=="...")`.
+
+**What did an agent do?** The event log answers, through the API:
+
+```sh
+export SANDBOXD_TOKEN=dev-token                     # SANDBOXD_URL defaults to http://127.0.0.1:8080
+sandboxctl trace -since 1h                          # runs, inputs, every egress allow/deny
+sandboxctl trace -type egress.deny -f               # follow refusals live
+sandboxctl events <sandbox-id> -run <run-id>        # one run's output and events
+```
+
+**Traces, when you want them.** Start Jaeger and point sandboxd at it:
+
+```sh
+docker run --rm -d --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one:1.62.0
+```
+
+```yaml
+# add to config/sandboxd.dev.yaml
+tracing:
+  enabled: true
+  endpoint: http://127.0.0.1:4318
+```
+
+Open http://127.0.0.1:16686, service `sandboxd`; a log line's `trace_id` is the trace to search
+for.
 
 ## Metrics
 
@@ -24,6 +84,7 @@ firewall keeps them off it, but other hosts on that network are not.
 | `sandboxd_events_hub_dropped_total` | | Events a slow SSE subscriber missed. It recovers them from the store. |
 | `sandboxd_idempotency_takeovers_total` | | Idempotency-Key reservations taken over from an abandoned attempt. |
 | `sandboxd_auth_rate_limited_total` | | 429 answers from the per-address authentication limit. |
+| `sandboxd_errors_total` | `component`, `kind` | Every line logged at ERROR (see "Locally"). |
 | `sandboxd_build_info` | `version`, `go_version` | Always 1. |
 
 The Go runtime (`go_*`) and process (`process_*`) collectors are on the same endpoint.
@@ -104,11 +165,11 @@ would keep every trace. Spans started inside sandboxd follow their parent.
 ## Logs
 
 Logs are JSON on stdout. With tracing on, a line logged inside a span carries `trace_id` and
-`span_id`, and every request line is logged inside its request's span. The request line also has `rid`, the `X-Request-Id` sandboxd echoes back or
+`span_id`, and every request line is logged inside its request's span. The request line also has `request_id`, the `X-Request-Id` sandboxd echoes back or
 assigns, and the request's span carries the same value as `request_id`. To go from a client's
 error to everything it touched:
 
-1. Find the line with the `rid` the client received.
+1. Find the line with the `request_id` the client received.
 2. Open its `trace_id` in Tempo or Jaeger.
 
 Grafana can link the two when the log data source maps `trace_id` to the tracing data source.

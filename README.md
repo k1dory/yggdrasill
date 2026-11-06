@@ -530,7 +530,8 @@ operation, Kubernetes API calls, sandboxes and unfinished runs by status, the re
 gateway sync. With `tracing.enabled` it exports OpenTelemetry spans over OTLP to Tempo, Jaeger or
 a collector: one trace per API request across Postgres, the Kubernetes API and Caddy, and one per
 agent run (the runner sends the run's traceparent on every call). A request's log line carries
-its `trace_id` next to `rid`. The Helm chart has `metrics.*` (with a ServiceMonitor) and
+its `trace_id` next to `request_id`; every failure is an `ERROR` line counted in
+`sandboxd_errors_total{component,kind}` (locally: [docs/observability.md](docs/observability.md#locally)). The Helm chart has `metrics.*` (with a ServiceMonitor) and
 `tracing.*`; see [docs/observability.md](docs/observability.md).
 
 ## Run locally (no Kubernetes)
