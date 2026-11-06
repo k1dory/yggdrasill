@@ -83,7 +83,7 @@ func (d *DNS) ListenAndServe(ctx context.Context, addr string) error {
 			return d.serve(ctx, udp, tcp)
 		}
 		if d.Log != nil {
-			d.Log.Error("dns: bind failed, trying again", "addr", addr, "retry", retry, "err", err)
+			d.Log.Error("dns: bind failed, trying again", "component", "gateway", "kind", "dns_bind", "addr", addr, "retry", retry, "err", err)
 		}
 		select {
 		case <-ctx.Done():

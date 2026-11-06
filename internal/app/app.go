@@ -146,7 +146,7 @@ func emitter(d Deps) func(context.Context, model.Event) {
 	return func(ctx context.Context, e model.Event) {
 		if err := d.Store.AppendEvent(ctx, &e); err != nil {
 			if d.Log != nil {
-				d.Log.Error("append event", "type", e.Type, "err", err)
+				d.Log.Error("append event", "component", "events", "kind", "append", "type", e.Type, "err", err)
 			}
 			return
 		}

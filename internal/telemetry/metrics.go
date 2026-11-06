@@ -90,6 +90,12 @@ var (
 		Name: "sandboxd_auth_rate_limited_total", Help: "Requests refused with 429 by the per-address authentication limit.",
 	})
 
+	// ErrorsTotal counts every record logged at ERROR, by component and kind (LogHandler):
+	// `curl :9090/metrics | grep errors_total` tells whether anything is failing.
+	ErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "sandboxd_errors_total", Help: "Errors logged at level ERROR, by component and kind (a short stable class).",
+	}, []string{"component", "kind"})
+
 	buildInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "sandboxd_build_info", Help: "Always 1; the labels say which build is running.",
 	}, []string{"version", "go_version"})
@@ -102,7 +108,7 @@ func init() {
 		HTTPRequests, HTTPDuration, StoreQueryDuration, StoreQueryErrors,
 		ReconcileDuration, ReconcileErrors, KubeRequests, KubeDuration,
 		GatewaySyncStatus, GatewaySyncFailures, EventsHubDropped, IdempotencyTakeovers, AuthRateLimited,
-		buildInfo,
+		ErrorsTotal, buildInfo,
 	)
 }
 

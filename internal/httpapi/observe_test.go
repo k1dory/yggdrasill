@@ -129,7 +129,7 @@ func TestRequestLogCarriesTheTraceID(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("spans: %v", spanNames(sr.Ended()))
 	}
-	if line["rid"] != "rid-log-1" || line["trace_id"] != spans[0].SpanContext().TraceID().String() || line["span_id"] != spans[0].SpanContext().SpanID().String() {
+	if line["request_id"] != "rid-log-1" || line["trace_id"] != spans[0].SpanContext().TraceID().String() || line["span_id"] != spans[0].SpanContext().SpanID().String() {
 		t.Fatalf("the request line does not lead to its span: %v (span %s)", line, spans[0].SpanContext().TraceID())
 	}
 }

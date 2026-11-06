@@ -183,3 +183,28 @@ func TestStateCollectorReadsOncePerInterval(t *testing.T) {
 		t.Fatalf("a failed read reported %d samples", n)
 	}
 }
+
+// Every record at ERROR is counted under its component and kind; the logger's "log" name
+// stands in for a missing component; free text never becomes a label; Warn is not counted.
+func TestLogHandlerCountsErrors(t *testing.T) {
+	log := slog.New(NewLogHandler(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
+	count := func(c, k string) float64 { return testutil.ToFloat64(ErrorsTotal.WithLabelValues(c, k)) }
+	before := map[string]float64{
+		"http/t_boom": count("http", "t_boom"), "store/t_lease": count("store", "t_lease"),
+		"gateway/t_sync": count("gateway", "t_sync"), "other/invalid": count("other", "invalid"),
+		"orchestrator/unclassified": count("orchestrator", "unclassified"),
+	}
+	log.With("log", "api").Error("x", "kind", "t_boom")                                        // component from the logger name
+	log.With("log", "api").Error("x", "component", "store", "kind", "t_lease")                 // the call wins
+	log.With("component", "gateway", "kind", "t_sync").ErrorContext(context.Background(), "x") // both on the logger
+	log.Error("x", "component", "nonsense", "kind", "pq: connection refused to 10.0.0.7")      // folded
+	log.Error("x", "component", "orchestrator")                                                // no kind
+	log.Warn("x", "component", "http", "kind", "t_boom")                                       // not an error
+	log.WithGroup("g").Error("x", "component", "store", "kind", "t_lease")                     // a group's attrs still count
+	for key, want := range map[string]float64{"http/t_boom": 1, "store/t_lease": 2, "gateway/t_sync": 1, "other/invalid": 1, "orchestrator/unclassified": 1} {
+		c, k, _ := strings.Cut(key, "/")
+		if got := count(c, k) - before[key]; got != want {
+			t.Errorf("errors_total{component=%s,kind=%s} grew by %v, want %v", c, k, got, want)
+		}
+	}
+}

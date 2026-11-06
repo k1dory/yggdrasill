@@ -3,6 +3,7 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -48,9 +49,35 @@ func spanName(mux *http.ServeMux, r *http.Request) string {
 // span: the runner's calls about one run share its trace, and these attributes are how that
 // trace is found from a run id.
 func agentSpan(r *http.Request, sandboxID string) {
+	if ids, ok := r.Context().Value(requestIDsKey{}).(*requestIDs); ok {
+		ids.sandbox = sandboxID // the agent's certificate names it, not the path
+	}
 	span := trace.SpanFromContext(r.Context())
 	span.SetAttributes(attribute.String("sandbox_id", sandboxID))
 	if run := r.PathValue("run"); run != "" {
 		span.SetAttributes(attribute.String("run_id", run))
 	}
+}
+
+// requestIDs is what the request log line says the request was about. The gateway's agent
+// routes name the sandbox through the caller's certificate (agentSpan); the platform's
+// through the path.
+type requestIDs struct{ sandbox string }
+
+type requestIDsKey struct{}
+
+// attrs are sandbox_id and run_id of r, once the mux has bound its path values.
+func (ids *requestIDs) attrs(r *http.Request) []any {
+	sb := ids.sandbox
+	if sb == "" && strings.Contains(r.Pattern, "/v1/sandboxes/{id}") {
+		sb = r.PathValue("id")
+	}
+	var out []any
+	if sb != "" {
+		out = append(out, "sandbox_id", sb)
+	}
+	if run := r.PathValue("run"); run != "" {
+		out = append(out, "run_id", run)
+	}
+	return out
 }

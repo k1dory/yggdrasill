@@ -176,7 +176,7 @@ func (o *Orchestrator) AnswerFS(ctx context.Context, sandboxID string, res model
 // purgeFSBlobs drops transfer blobs nobody collected (the reconciler calls it on the leader).
 func (o *Orchestrator) purgeFSBlobs(ctx context.Context) {
 	if n, err := o.Store.DeleteBlobsBefore(ctx, fsBlobPrefix, time.Now().Add(-fsBlobTTL)); err != nil {
-		o.Log.Warn("purge file blobs", "err", err)
+		o.Log.Error("purge file blobs", "component", "store", "kind", "purge_blobs", "err", err)
 	} else if n > 0 {
 		o.Log.Info("purged uncollected file blobs", "count", n)
 	}

@@ -510,7 +510,7 @@ func (p *Platform) keyed(uploads bool, next http.HandlerFunc) http.HandlerFunc {
 			if log == nil {
 				log = slog.Default() // as logRequests: a Platform built without a logger
 			}
-			log.Error("finish idempotent request", "key", key, "generation", res.Generation, "err", err)
+			log.ErrorContext(r.Context(), "finish idempotent request", "component", "idempotency", "kind", "finish", "key", key, "generation", res.Generation, "err", err)
 		}
 		rec.flush()
 	}
@@ -1491,7 +1491,9 @@ func logRequests(log *slog.Logger, next http.Handler) http.Handler {
 
 // logObserved is logRequests that also hands each outcome to observe (the request metrics,
 // see observe.go). The line is logged with the request's context, so under a span it carries
-// trace_id and span_id (telemetry.LogHandler), and the span carries the request id.
+// trace_id and span_id (telemetry.LogHandler), and the span carries the request id. A 5xx is
+// logged at ERROR (component http, counted in sandboxd_errors_total) with the inner error when
+// the handler gave one, and the line names the sandbox and run the request was about.
 func logObserved(log *slog.Logger, observe func(r *http.Request, code int, took time.Duration), next http.Handler) http.Handler {
 	if log == nil {
 		log = slog.Default()
@@ -1503,6 +1505,8 @@ func logObserved(log *slog.Logger, observe func(r *http.Request, code int, took 
 		}
 		w.Header().Set("X-Request-Id", rid)
 		trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("request_id", rid))
+		ids := &requestIDs{}
+		r = r.WithContext(context.WithValue(r.Context(), requestIDsKey{}, ids))
 		sw := &statusWriter{ResponseWriter: w, code: 200, log: true}
 		start := time.Now()
 		next.ServeHTTP(sw, r)
@@ -1510,11 +1514,16 @@ func logObserved(log *slog.Logger, observe func(r *http.Request, code int, took 
 		if observe != nil {
 			observe(r, sw.code, took)
 		}
-		if sw.err != nil {
-			log.ErrorContext(r.Context(), "http", "rid", rid, "method", r.Method, "path", r.URL.Path, "code", sw.code, "took_ms", took.Milliseconds(), "err", sw.err)
+		attrs := append([]any{"request_id", rid, "method", r.Method, "path", r.URL.Path, "code", sw.code, "took_ms", took.Milliseconds()}, ids.attrs(r)...)
+		switch {
+		case sw.err != nil:
+			log.ErrorContext(r.Context(), "http", append(attrs, "component", "http", "kind", "internal", "err", sw.err)...)
+			return
+		case sw.code >= 500: // a 5xx with no inner error from the handler (503 not ready, 502 upstream)
+			log.ErrorContext(r.Context(), "http", append(attrs, "component", "http", "kind", "status_5xx")...)
 			return
 		}
-		log.InfoContext(r.Context(), "http", "rid", rid, "method", r.Method, "path", r.URL.Path, "code", sw.code, "took_ms", took.Milliseconds())
+		log.InfoContext(r.Context(), "http", attrs...)
 	})
 }
 

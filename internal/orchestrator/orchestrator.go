@@ -438,7 +438,7 @@ func (o *Orchestrator) startPod(ctx context.Context, id string) (*model.Sandbox,
 		// The move to waking is committed (it does not go through the lock's transaction); a
 		// failure to release the lock, the client's cancelled context included, must not abandon
 		// it: the pod is created, or its failure recorded, below on a detached context.
-		o.Log.Warn("tenant lock released with an error after the start", "id", id, "err", err)
+		o.Log.Error("tenant lock released with an error after the start", "component", "orchestrator", "kind", "lock_release", "sandbox_id", id, "err", err)
 		err = nil
 	}
 	if errors.Is(err, errAlreadyStarted) {
@@ -646,7 +646,7 @@ func (o *Orchestrator) setStatusFrom(ctx context.Context, id string, from []mode
 		return nil, err
 	}
 	if err != nil {
-		o.Log.Error("update sandbox", "id", id, "status", st, "err", err)
+		o.Log.Error("update sandbox", "component", "orchestrator", "kind", "update_sandbox", "sandbox_id", id, "status", st, "err", err)
 		return nil, err
 	}
 	o.emit(ctx, model.Event{SandboxID: id, Type: model.EventStatus, Data: string(st)})
@@ -663,11 +663,11 @@ const failTimeout = 10 * time.Second
 // is often the reason it failed (its deadline ran out in the cluster call, the client left),
 // and a cancelled context would keep Postgres from recording anything.
 func (o *Orchestrator) fail(ctx context.Context, id string, from model.SandboxStatus, msg string) {
-	o.Log.Error("sandbox error", "id", id, "err", msg)
+	o.Log.Error("sandbox error", "component", "orchestrator", "kind", "sandbox_failed", "sandbox_id", id, "err", msg)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failTimeout)
 	defer cancel()
 	if _, err := o.setStatusFrom(ctx, id, []model.SandboxStatus{from}, model.StatusError, func(s *model.Sandbox) { s.Error = msg }); err != nil && !errors.Is(err, ErrConflict) {
-		o.Log.Error("record sandbox error", "id", id, "err", err)
+		o.Log.Error("record sandbox error", "component", "orchestrator", "kind", "record_error", "sandbox_id", id, "err", err)
 	}
 }
 
@@ -709,7 +709,7 @@ func (o *Orchestrator) emit(ctx context.Context, e model.Event) error {
 		e.Tenant, e.Slug = m.tenant, m.slug
 	}
 	if err := o.Store.AppendEvent(ctx, &e); err != nil {
-		o.Log.Error("append event", "err", err)
+		o.Log.Error("append event", "component", "events", "kind", "append", "err", err)
 		return err
 	}
 	if o.Hub != nil && !o.ListenerPublishes {
@@ -816,7 +816,7 @@ func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.San
 	}
 	if o.Retirer != nil {
 		if err := o.Retirer.RetireSandbox(ctx, id); err != nil {
-			o.Log.Error("retire identities", "id", id, "err", err)
+			o.Log.Error("retire identities", "component", "orchestrator", "kind", "retire_identities", "sandbox_id", id, "err", err)
 		}
 	}
 	if err := o.cancelRunning(ctx, id, sb); err != nil {
@@ -869,7 +869,7 @@ func (o *Orchestrator) removeOrphan(ctx context.Context, tenant string, created 
 		return o.Runtime.DeletePod(ctx, created)
 	})
 	if err != nil {
-		o.Log.Error("remove orphan pod", "id", created.ID, "pod", created.PodName, "err", err)
+		o.Log.Error("remove orphan pod", "component", "kube", "kind", "delete_pod", "sandbox_id", created.ID, "pod", created.PodName, "err", err)
 	}
 }
 
@@ -1022,7 +1022,7 @@ func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.
 			if seed := keyedSeed(ctx); r.ID == KeyedID(seed, "run") {
 				return nil, err
 			}
-			o.Log.Warn("wake for run failed", "sandbox", sandboxID, "run", r.ID, "err", err)
+			o.Log.Error("wake for run failed", "component", "orchestrator", "kind", "wake", "sandbox_id", sandboxID, "run_id", r.ID, "err", err)
 		}
 	}
 	return r, nil
@@ -1055,7 +1055,7 @@ func (o *Orchestrator) enqueue(ctx context.Context, sandboxID string, r *model.R
 // wake shows in the sandbox status and the run starts on the next successful wake.
 func (o *Orchestrator) wakeForRun(ctx context.Context, sandboxID, runID string) {
 	if _, err := o.Wake(ctx, sandboxID); err != nil {
-		o.Log.Warn("wake for run failed", "sandbox", sandboxID, "run", runID, "err", err)
+		o.Log.Error("wake for run failed", "component", "orchestrator", "kind", "wake", "sandbox_id", sandboxID, "run_id", runID, "err", err)
 	}
 }
 
@@ -1292,13 +1292,13 @@ func (o *Orchestrator) applyPending(ctx context.Context, id string) {
 	}
 	if _, err := o.Store.RunningRun(ctx, id); !errors.Is(err, store.ErrNotFound) {
 		if err != nil {
-			o.Log.Error("deferred rollout: read running run", "id", id, "err", err)
+			o.Log.Error("deferred rollout: read running run", "component", "orchestrator", "kind", "rollout", "sandbox_id", id, "err", err)
 		}
 		return
 	}
 	o.Log.Info("applying deferred rollout", "id", id, "from", sb.AgentVersion, "to", sb.DesiredVersion)
 	if _, err := o.stopPodIf(ctx, id, model.StatusWaking, true); err != nil && !errors.Is(err, ErrConflict) {
-		o.Log.Error("deferred rollout", "id", id, "err", err)
+		o.Log.Error("deferred rollout", "component", "orchestrator", "kind", "rollout", "sandbox_id", id, "err", err)
 	}
 }
 
@@ -1607,7 +1607,7 @@ func (o *Orchestrator) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		lease, held, err := o.Store.TryLead(ctx, "orchestrator")
 		if err != nil {
-			o.Log.Warn("leadership", "err", err)
+			o.Log.Error("leadership", "component", "store", "kind", "lease", "err", err)
 		}
 		if !held {
 			select {
@@ -1636,7 +1636,7 @@ func (o *Orchestrator) lead(ctx context.Context, lease store.Lease) {
 			return
 		case <-t.C:
 			if err := lease.Ping(ctx); err != nil {
-				o.Log.Warn("leadership lost", "err", err)
+				o.Log.Error("leadership lost", "component", "store", "kind", "lease_lost", "err", err)
 				return
 			}
 			o.Reconcile(ctx)
@@ -1659,12 +1659,12 @@ func (o *Orchestrator) reconcileStopping(ctx context.Context, sb *model.Sandbox,
 		}
 		o.forgetStop(sb.ID)
 		if err := o.settleStopped(ctx, sb); err != nil {
-			o.Log.Warn("settle a stopped sandbox", "id", sb.ID, "err", err) // the next pass tries again
+			o.Log.Error("settle a stopped sandbox", "component", "orchestrator", "kind", "settle", "sandbox_id", sb.ID, "err", err) // the next pass tries again
 		}
 		return
 	}
 	if err != nil && !errors.Is(err, ErrPodTerminated) {
-		o.Log.Warn("cannot observe pod of a stopping sandbox", "id", sb.ID, "pod", sb.PodName, "err", err)
+		o.Log.Error("cannot observe pod of a stopping sandbox", "component", "kube", "kind", "pod_status", "sandbox_id", sb.ID, "pod", sb.PodName, "err", err)
 		return
 	}
 	o.mu.Lock()
@@ -1711,7 +1711,7 @@ func (o *Orchestrator) takeOverStop(seen *model.Sandbox) {
 		}
 		if o.Retirer != nil {
 			if err := o.Retirer.RetireSandbox(ctx, cur.ID); err != nil {
-				o.Log.Error("retire identities", "id", cur.ID, "err", err)
+				o.Log.Error("retire identities", "component", "orchestrator", "kind", "retire_identities", "sandbox_id", cur.ID, "err", err)
 			}
 		}
 		return o.settleStopped(ctx, cur)
@@ -1720,7 +1720,7 @@ func (o *Orchestrator) takeOverStop(seen *model.Sandbox) {
 	case err == nil, errors.Is(err, errStopMoved), errors.Is(err, store.ErrNotFound):
 		o.forgetStop(seen.ID)
 	default:
-		o.Log.Error("take over a stuck stop", "id", seen.ID, "err", err) // the next pass tries again
+		o.Log.Error("take over a stuck stop", "component", "orchestrator", "kind", "stop_takeover", "sandbox_id", seen.ID, "err", err) // the next pass tries again
 	}
 }
 
@@ -1769,7 +1769,7 @@ func (o *Orchestrator) failRun(ctx context.Context, fence store.SandboxFence, r 
 			return err
 		}
 		if !errors.Is(err, store.ErrConflict) {
-			o.Log.Error("fail run", "run", r.ID, "err", err)
+			o.Log.Error("fail run", "component", "orchestrator", "kind", "fail_run", "sandbox_id", r.SandboxID, "run_id", r.ID, "err", err)
 			return err
 		}
 		return nil // settled by its runner or a cancel meanwhile
@@ -1800,7 +1800,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 	sbs, err := o.Store.ListSandboxes(ctx)
 	if err != nil {
 		telemetry.ReconcileErrors.Inc()
-		o.Log.Error("reconcile", "err", err)
+		o.Log.Error("reconcile", "component", "orchestrator", "kind", "reconcile", "err", err)
 		return
 	}
 	o.purgeFSBlobs(ctx)
@@ -1813,13 +1813,13 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		case sb.Status == model.StatusDeleting:
 			// A delete the cluster refused earlier: try again.
 			if err := o.Delete(ctx, sb.ID); err != nil {
-				o.Log.Warn("delete retry", "id", sb.ID, "err", err)
+				o.Log.Error("delete retry", "component", "orchestrator", "kind", "delete", "sandbox_id", sb.ID, "err", err)
 			}
 			continue
 		case sb.ExpiresAt != nil && now.After(*sb.ExpiresAt):
 			o.Log.Info("sandbox expired, deleting", "id", sb.ID, "slug", sb.Slug, "expired_at", sb.ExpiresAt)
 			if err := o.Delete(ctx, sb.ID); err != nil {
-				o.Log.Error("expire delete", "id", sb.ID, "err", err)
+				o.Log.Error("expire delete", "component", "orchestrator", "kind", "delete", "sandbox_id", sb.ID, "err", err)
 			}
 			continue
 		case sb.Status == model.StatusWaking:
@@ -1846,7 +1846,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		// The pod must still exist and be alive; Kubernetes may have evicted or killed it. Only an
 		// observed fact counts: an API outage is logged and the sandbox left exactly as it is.
 		if _, _, err := o.Runtime.PodStatus(ctx, sb); err != nil && !podGone(err) {
-			o.Log.Warn("cannot observe pod, leaving the sandbox alone", "id", sb.ID, "pod", sb.PodName, "err", err)
+			o.Log.Error("cannot observe pod, leaving the sandbox alone", "component", "kube", "kind", "pod_status", "sandbox_id", sb.ID, "pod", sb.PodName, "err", err)
 			continue
 		} else if err != nil {
 			reason := "pod disappeared"
@@ -1855,7 +1855,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 			}
 			o.Log.Warn("running sandbox lost its pod", "id", sb.ID, "pod", sb.PodName, "reason", reason)
 			if err := o.settleLostPod(ctx, sb, reason); err != nil {
-				o.Log.Warn("settle a lost pod", "id", sb.ID, "err", err) // the next pass sees the pod gone again and retries
+				o.Log.Error("settle a lost pod", "component", "orchestrator", "kind", "settle", "sandbox_id", sb.ID, "err", err) // the next pass sees the pod gone again and retries
 			}
 			continue
 		}
@@ -1864,7 +1864,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 			// every request; take the pod down too so nothing keeps running under rights it lost.
 			o.Log.Warn("tenant lost its slug, stopping sandbox", "id", sb.ID, "slug", sb.Slug, "tenant", sb.Tenant)
 			if _, err := o.Sleep(ctx, sb.ID, true); err != nil {
-				o.Log.Error("stop after revocation", "id", sb.ID, "err", err)
+				o.Log.Error("stop after revocation", "component", "orchestrator", "kind", "stop", "sandbox_id", sb.ID, "err", err)
 			}
 			continue
 		}
@@ -1880,7 +1880,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		}
 		o.Log.Info("idle timeout, sleeping", "id", sb.ID, "slug", sb.Slug, "idle", now.Sub(sb.LastActivity).Round(time.Second))
 		if _, err := o.Sleep(ctx, sb.ID, false); err != nil {
-			o.Log.Error("idle sleep", "id", sb.ID, "err", err)
+			o.Log.Error("idle sleep", "component", "orchestrator", "kind", "sleep", "sandbox_id", sb.ID, "err", err)
 		}
 	}
 }
@@ -1927,7 +1927,7 @@ func (o *Orchestrator) toStopping(ctx context.Context, id string, idle bool) (*m
 		// The move is committed (it does not go through the lock's transaction): a failure to
 		// release the lock afterwards must not leave the sandbox stopping with nobody stopping it.
 		if err != nil {
-			o.Log.Warn("claim lock released with an error after the move to stopping", "id", id, "err", err)
+			o.Log.Error("claim lock released with an error after the move to stopping", "component", "orchestrator", "kind", "lock_release", "sandbox_id", id, "err", err)
 		}
 		return sb, nil
 	}
@@ -1963,7 +1963,7 @@ func (o *Orchestrator) claimAwake(ctx context.Context, sandboxID, runID, session
 		// release the lock afterwards must not turn it into an error, or the run stays running
 		// with no runner that knows it has it.
 		if err != nil {
-			o.Log.Warn("claim lock released with an error after a claim", "sandbox", sandboxID, "run", r.ID, "err", err)
+			o.Log.Error("claim lock released with an error after a claim", "component", "orchestrator", "kind", "lock_release", "sandbox_id", sandboxID, "run_id", r.ID, "err", err)
 		}
 		return r, start == nil, nil
 	}

@@ -83,7 +83,7 @@ func main() {
 	log := slog.New(telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	slog.SetDefault(log)
 	if err := serve(*cfgPath, log); err != nil {
-		log.Error("fatal", "err", err)
+		log.Error("fatal", "component", "startup", "kind", "fatal", "err", err)
 		os.Exit(1)
 	}
 }
@@ -145,7 +145,9 @@ func serve(cfgPath string, log *slog.Logger) error {
 	}
 	pols.Strict = cfg.PoliciesStrict
 	log.Info("policies loaded", "slugs", pols.Slugs(), "hosts", len(pols.Hosts()), "strict", pols.Strict)
-	go pols.Watch(ctx.Done(), 5*time.Second, func(err error) { log.Error("policy reload rejected, keeping previous policies", "err", err) })
+	go pols.Watch(ctx.Done(), 5*time.Second, func(err error) {
+		log.Error("policy reload rejected, keeping previous policies", "component", "config", "kind", "policy_reload", "err", err)
+	})
 
 	var agentCA *ca.CA
 	// CA keys kept in the database are encrypted under credentials.key, the key the tenants'
@@ -243,7 +245,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 			d := &gateway.DNS{IP: ip, Policies: hosts, Extra: gwCfg.InternalHosts(), Log: log.With("log", "dns")}
 			go func() {
 				if err := d.ListenAndServe(ctx, cfg.Gateway.DNSListen); err != nil {
-					log.Error("dns", "err", err)
+					log.Error("dns", "component", "gateway", "kind", "dns_serve", "err", err)
 				}
 			}()
 			log.Info("dns listening", "addr", cfg.Gateway.DNSListen)
@@ -303,7 +305,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 					log.Info("gateway root published to the agent namespace")
 					return
 				}
-				log.Warn("publish gateway root", "attempt", attempt, "err", err)
+				log.Error("publish gateway root", "component", "kube", "kind", "publish_ca", "attempt", attempt, "err", err)
 				select {
 				case <-ctx.Done():
 				case <-time.After(time.Duration(min(attempt, 12)) * 5 * time.Second):

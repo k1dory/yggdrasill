@@ -414,7 +414,7 @@ func (s *Service) Watch(ctx context.Context, log *slog.Logger) {
 	}
 	s.snap.Watch(ctx, func(err error) {
 		if log != nil {
-			log.Error("connections refresh failed, keeping the previous set", "err", err)
+			log.Error("connections refresh failed, keeping the previous set", "component", "store", "kind", "refresh_connections", "err", err)
 		}
 	})
 }

@@ -631,7 +631,7 @@ func (s *Syncer) noteSkipped(skipped []Skipped) {
 	}
 	for _, sk := range skipped {
 		s.Log.Error("gateway host left out of the configuration: its upstream is invalid; fix the policy or connection that names it",
-			"host", sk.Host, "upstream", sk.Upstream, "err", sk.Err)
+			"component", "gateway", "kind", "host_skipped", "host", sk.Host, "upstream", sk.Upstream, "err", sk.Err)
 	}
 }
 
@@ -672,7 +672,7 @@ func (s *Syncer) Run(ctx context.Context, every time.Duration) {
 		retry.Reset(wait)
 		if s.Log != nil {
 			s.Log.Error("gateway sync failed: caddy keeps its previous configuration, policy changes are not applied",
-				"host", st.Host, "failures", st.Failures, "failing_for", time.Since(st.FailingSince).Round(time.Second),
+				"component", "gateway", "kind", "sync", "host", st.Host, "failures", st.Failures, "failing_for", time.Since(st.FailingSince).Round(time.Second),
 				"retry_in", wait, "err", err)
 		}
 	}

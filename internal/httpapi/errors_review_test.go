@@ -135,7 +135,7 @@ func TestReviewStoreFailuresAre500AndLogged(t *testing.T) {
 		if strings.Contains(string(body), "10.0.0.7") || !strings.Contains(string(body), "rid-") {
 			t.Fatalf("%s: the body leaks the detail or lacks the id: %s", path, body)
 		}
-		if !strings.Contains(logs.String(), "10.0.0.7") || !strings.Contains(logs.String(), `"rid":"rid-`+path[len(path)-2:]+`"`) {
+		if !strings.Contains(logs.String(), "10.0.0.7") || !strings.Contains(logs.String(), `"request_id":"rid-`+path[len(path)-2:]+`"`) {
 			t.Fatalf("%s: the detail is not logged under the request id: %s", path, logs.String())
 		}
 	}
