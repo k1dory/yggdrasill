@@ -68,7 +68,9 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 func (c *stateCollector) read() *StateCounts {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.last != nil && time.Since(c.at) < c.every {
+	// The interval holds after a failure too: a failed read leaves no samples, but the next
+	// attempt still waits, so frequent scrapes do not hammer a database that is already failing.
+	if !c.at.IsZero() && time.Since(c.at) < c.every {
 		return c.last
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)

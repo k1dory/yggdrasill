@@ -94,7 +94,8 @@ func TestRegistryHasTheFamilies(t *testing.T) {
 			t.Errorf("family %s is not exported", want)
 		}
 	}
-	allowed := []string{"server", "route", "method", "code", "op", "verb", "status", "version", "go_version"}
+	// component and kind: sandboxd_errors_total, both bounded sets checked by the source scan.
+	allowed := []string{"server", "route", "method", "code", "op", "verb", "status", "version", "go_version", "component", "kind"}
 	for name, labels := range got {
 		if !strings.HasPrefix(name, "sandboxd_") {
 			continue
@@ -181,6 +182,17 @@ func TestStateCollectorReadsOncePerInterval(t *testing.T) {
 	c.mu.Unlock()
 	if n := testutil.CollectAndCount(c); n != 0 {
 		t.Fatalf("a failed read reported %d samples", n)
+	}
+	// The interval holds after a failure: more scrapes inside it neither report samples nor
+	// read the store again.
+	afterFail := reads.Load()
+	for range 3 {
+		if n := testutil.CollectAndCount(c); n != 0 {
+			t.Fatalf("a scrape after a failed read reported %d samples", n)
+		}
+	}
+	if reads.Load() != afterFail {
+		t.Fatalf("scrapes inside the interval after a failure read the store %d more times", reads.Load()-afterFail)
 	}
 }
 

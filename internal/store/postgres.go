@@ -2593,7 +2593,9 @@ func (p *Postgres) CountByStatus(ctx context.Context) (sandboxes, runs map[strin
 	if err := count(sandboxes, `SELECT status, count(*) FROM sandboxes GROUP BY status`); err != nil {
 		return nil, nil, err
 	}
-	if err := count(runs, `SELECT status, count(*) FROM runs WHERE status = ANY($1) GROUP BY status`, []string{string(model.RunQueued), string(model.RunRunning)}); err != nil {
+	// The literal list matches the predicate of the partial index runs_unfinished_status (step 13):
+	// a parameter would not let the planner prove the index applies.
+	if err := count(runs, `SELECT status, count(*) FROM runs WHERE status IN ('queued', 'running') GROUP BY status`); err != nil {
 		return nil, nil, err
 	}
 	return sandboxes, runs, nil
