@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -146,6 +147,10 @@ func StartTracing(ctx context.Context, cfg TracingConfig, version string) (shutd
 		return nil, err
 	}
 	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res), sdktrace.WithSampler(Sampler(cfg.SamplerRatio, cfg.SamplingKey)))
+	// The SDK reports a failed export (collector down, a rejected batch) through otel.Handle,
+	// whose default is log.Print: an INFO line that sandboxd_errors_total never sees. Spans
+	// dropped on the floor are an error.
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(ExportError))
 	Install(tp)
 	return tp.Shutdown, nil
 }
@@ -237,4 +242,10 @@ func End(span trace.Span, err error) error {
 	}
 	span.End()
 	return err
+}
+
+// ExportError is the OpenTelemetry error handler: an ERROR line under component telemetry,
+// kind trace_export, so it is counted in sandboxd_errors_total like every other error.
+func ExportError(err error) {
+	slog.Error("tracing: spans not exported", "component", "telemetry", "kind", "trace_export", "err", err)
 }

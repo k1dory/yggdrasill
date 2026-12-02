@@ -96,8 +96,8 @@ spec:
             - { name: SSL_CERT_DIR, value: "/etc/sandbox/upstream-ca:/etc/ssl/certs" }
             {{- end }}
           {{- if .Values.metrics.enabled }}
-          {{- if has (int .Values.metrics.port) (list (int .Values.gateway.apiPort) 8081 8082 2019 443 8443 53) }}
-          {{- fail "metrics.port must not be a port the gateway pod already uses (apiPort, 8081, 8082, 2019, 443, 8443, 53)" }}
+          {{- if has (int .Values.metrics.port) (list (int .Values.gateway.apiPort) 8080 8081 8082 2019 443 8443 53) }}
+          {{- fail "metrics.port must not be a port the gateway pod or its Service already uses (apiPort, 8080 the API Service port, 8081, 8082, 2019, 443, 8443, 53)" }}
           {{- end }}
           ports:
             - { name: metrics, containerPort: {{ .Values.metrics.port }} }

@@ -77,7 +77,7 @@ func (h *LogHandler) WithGroup(name string) slog.Handler {
 
 // Components are the values of the component label.
 var Components = []string{"http", "store", "orchestrator", "kube", "gateway", "events", "idempotency",
-	"registrar", "credentials", "ciauth", "gitsync", "apply", "config", "startup", "other"}
+	"registrar", "credentials", "ciauth", "gitsync", "apply", "config", "startup", "telemetry", "other"}
 
 // componentOfLog maps the loggers' "log" names (cmd/sandboxd) to components.
 var componentOfLog = map[string]string{

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"go.opentelemetry.io/otel"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -250,5 +251,19 @@ func TestSamplerKeysRemoteTraceIDs(t *testing.T) {
 	remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{9}, SpanID: trace.SpanID{1}, Remote: true})
 	if _, s := all.Tracer("t").Start(trace.ContextWithRemoteSpanContext(context.Background(), remote), "x"); !s.SpanContext().IsSampled() {
 		t.Fatal("ratio 1 dropped a remote trace")
+	}
+}
+
+// A failed span export (otel.Handle) is an ERROR counted under telemetry/trace_export, not the
+// SDK's default log.Print.
+func TestExportErrorIsCounted(t *testing.T) {
+	prev := slog.Default()
+	slog.SetDefault(slog.New(NewLogHandler(slog.NewJSONHandler(&bytes.Buffer{}, nil))))
+	defer slog.SetDefault(prev)
+	before := testutil.ToFloat64(ErrorsTotal.WithLabelValues("telemetry", "trace_export"))
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(ExportError))
+	otel.Handle(errors.New("collector unreachable"))
+	if got := testutil.ToFloat64(ErrorsTotal.WithLabelValues("telemetry", "trace_export")) - before; got != 1 {
+		t.Fatalf("a failed export counted %v times", got)
 	}
 }

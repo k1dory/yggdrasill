@@ -34,7 +34,8 @@ curl -s 127.0.0.1:9090/metrics | grep -E '^sandboxd_(http_requests_total|sandbox
 ```
 
 No `sandboxd_errors_total` line at all means nothing has failed since the start. `component` is one of `http`, `store`, `orchestrator`, `kube`, `gateway`, `events`,
-`idempotency`, `registrar`, `credentials`, `ciauth`, `gitsync`, `apply`, `config`, `startup`;
+`idempotency`, `registrar`, `credentials`, `ciauth`, `gitsync`, `apply`, `config`, `startup`,
+`telemetry` (a span export the collector did not take: kind `trace_export`);
 `kind` is a short fixed name from the code (`internal`, `status_5xx`, `reconcile`, `wake`,
 `lease`...), never an error message. A count that grows is the place to look; the matching lines
 are `select(.component=="..." and .kind=="...")`.
