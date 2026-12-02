@@ -138,7 +138,8 @@ What is traced:
   reconciler pass are spans with `sandbox_id` and `run_id`.
 - **Postgres.** Each query is a client span with `db.system` and `db.operation`. The SQL text is
   recorded only with `record_statements`, and the arguments never are.
-- **Kubernetes API, Caddy admin and other outbound calls.** The Kubernetes API and Caddy calls are
+- **Kubernetes API, Caddy admin and other outbound calls.** A 4xx or 5xx response marks the client
+  span as an error: a revoked credential or a rate limit shows up in error searches. The Kubernetes API and Caddy calls are
   client spans that send `traceparent` on, so the API server joins the trace when its own tracing
   is on. Git providers, IdPs, OAuth, Vault, Infisical and MCP upstreams get a span with the method,
   host and status only. Their URL is left out, since a query or path can carry a key, and no trace
@@ -157,10 +158,15 @@ exports nothing itself, because the pod reaches only the gateway.
 
 ### Sampling
 
-`sampler_ratio` keeps that share of traces, decided on the trace id. The same trace gets the same
-answer on every replica and for every call of a run. A `sampled` flag in an incoming
-`traceparent` does not override it. An agent pod is not trusted, and a flag on every request
-would keep every trace. Spans started inside sandboxd follow their parent.
+`sampler_ratio` keeps that share of traces, decided on the trace id. A `sampled` flag in an
+incoming `traceparent` does not override it: an agent pod is not trusted, and a flag on every
+request would keep every trace. Nor is an incoming trace id compared as is, since a caller could
+pick ids that always pass. It goes through HMAC-SHA256 with `sampling_key` first, so the same
+trace gets the same answer for every call of a run, and nobody without the key can choose ids
+that are always kept. Set the same `sampling_key` on every replica (the chart reads
+`SANDBOXD_SAMPLING_KEY` from `existingSecret`) for one answer across replicas; left empty, each
+process draws its own key. Traces that start inside sandboxd use their own random ids, and spans
+under a local parent follow it.
 
 ## Logs
 

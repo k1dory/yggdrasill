@@ -194,13 +194,16 @@ type Config struct {
 	// Tracing: OpenTelemetry spans over OTLP (off by default). endpoint is the collector URL
 	// (http://tempo:4318 for http, http://collector:4317 for grpc); empty leaves it to the
 	// standard OTEL_EXPORTER_OTLP_* variables. protocol http (default) or grpc. sampler_ratio
-	// (default 1) is the share of traces kept, decided per trace id. record_statements puts
+	// (default 1) is the share of traces kept, decided per trace id; sampling_key (a secret,
+	// e.g. ${SANDBOXD_SAMPLING_KEY}) keys that decision for traces from the wire, the same on
+	// every replica (empty: a random key per process). record_statements puts
 	// each query's SQL on its span (off: no SQL leaves sandboxd).
 	Tracing struct {
 		Enabled          bool     `yaml:"enabled"`
 		Endpoint         string   `yaml:"endpoint"`
 		Protocol         string   `yaml:"protocol"`
 		SamplerRatio     *float64 `yaml:"sampler_ratio"`
+		SamplingKey      string   `yaml:"sampling_key"`
 		RecordStatements bool     `yaml:"record_statements"`
 	} `yaml:"tracing"`
 }

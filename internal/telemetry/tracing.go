@@ -2,6 +2,10 @@ package telemetry
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -39,17 +43,54 @@ type TracingConfig struct {
 	Protocol string
 	// SamplerRatio is the share of new traces kept, 0..1.
 	SamplerRatio float64
+	// SamplingKey keys the decision for traces that arrive from the wire (see Sampler). Empty:
+	// a random key per process, so a trace that crosses replicas may be kept by one and not the
+	// other; replicas that share a key decide alike.
+	SamplingKey []byte
 }
 
 // Sampler keeps ratio of the traces that start here and follows the decision of a parent in
-// this process. A parent from the wire (a client's or an agent's traceparent) does not decide
-// alone: the agent pod is not trusted, and sampled=1 on every request would force every trace
-// to be kept. Its trace id is sampled with the same ratio instead, which keeps the decision
-// the same for every request of one trace (a run's calls all land in it or none do).
-func Sampler(ratio float64) sdktrace.Sampler {
-	r := sdktrace.TraceIDRatioBased(ratio)
-	return sdktrace.ParentBased(r, sdktrace.WithRemoteParentSampled(r), sdktrace.WithRemoteParentNotSampled(r))
+// this process. A parent from the wire (a client's or an agent's traceparent) does not decide:
+// the caller is not trusted, and sampled=1 on every request would force every trace to be kept.
+// Nor may its trace id decide as is: the SDK's ratio sampler compares the id's low bits with
+// a threshold, and a caller who picks ids with those bits zero would have every request kept.
+// The remote trace id is therefore sampled through HMAC-SHA256 with key: the decision is the
+// same for every request of one trace (a run's calls all land in it or none do), and a caller
+// without the key cannot choose ids that pass. An empty key gets a random one.
+func Sampler(ratio float64, key []byte) sdktrace.Sampler {
+	local := sdktrace.TraceIDRatioBased(ratio) // ids made here are random: nobody picks them
+	if len(key) == 0 {
+		key = make([]byte, 32)
+		_, _ = rand.Read(key)
+	}
+	remote := keyedRatio{ratio: ratio, key: key}
+	return sdktrace.ParentBased(local, sdktrace.WithRemoteParentSampled(remote), sdktrace.WithRemoteParentNotSampled(remote))
 }
+
+// keyedRatio keeps a trace when HMAC-SHA256(key, trace id), read as a 64-bit number, falls
+// under ratio of the range.
+type keyedRatio struct {
+	ratio float64
+	key   []byte
+}
+
+func (k keyedRatio) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	psc := trace.SpanContextFromContext(p.ParentContext)
+	keep := k.ratio >= 1
+	if !keep && k.ratio > 0 {
+		m := hmac.New(sha256.New, k.key)
+		m.Write(p.TraceID[:])
+		v := binary.BigEndian.Uint64(m.Sum(nil)[:8])
+		keep = float64(v) < k.ratio*float64(^uint64(0))
+	}
+	d := sdktrace.Drop
+	if keep {
+		d = sdktrace.RecordAndSample
+	}
+	return sdktrace.SamplingResult{Decision: d, Tracestate: psc.TraceState()}
+}
+
+func (k keyedRatio) Description() string { return fmt.Sprintf("KeyedTraceIDRatio{%g}", k.ratio) }
 
 // Protocol resolves the exporter protocol: the configured one, else the standard environment
 // variables, else http.
@@ -104,7 +145,7 @@ func StartTracing(ctx context.Context, cfg TracingConfig, version string) (shutd
 	if err != nil {
 		return nil, err
 	}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res), sdktrace.WithSampler(Sampler(cfg.SamplerRatio)))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res), sdktrace.WithSampler(Sampler(cfg.SamplerRatio, cfg.SamplingKey)))
 	Install(tp)
 	return tp.Shutdown, nil
 }
@@ -181,7 +222,7 @@ func (t *opaqueTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, End(span, err)
 	}
 	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode >= 400 { // client span: a 401, 403 or 429 from the upstream is a failed call
 		span.SetStatus(codes.Error, resp.Status)
 	}
 	span.End()

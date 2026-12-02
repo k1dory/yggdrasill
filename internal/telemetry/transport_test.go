@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel/codes"
+
 	"agent-sandbox/internal/telemetry"
 	"agent-sandbox/internal/telemetry/telemetrytest"
 )
@@ -58,5 +60,34 @@ func TestTransportKeepsThirdPartyURLsOutOfSpans(t *testing.T) {
 	resp.Body.Close()
 	if len(sr.Ended()) != n {
 		t.Fatal("a call outside any trace made a span")
+	}
+}
+
+// A third party's 4xx is a failed call on the client span (a revoked token, a rate limit),
+// as a 5xx is; a 2xx is not.
+func TestTransportMarksUpstream4xxAsError(t *testing.T) {
+	sr := telemetrytest.Record(t)
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	ctx, parent := telemetry.Tracer().Start(t.Context(), "request")
+	for _, s := range []int{http.StatusOK, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway} {
+		status = s
+		req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL, nil)
+		resp, err := telemetry.Transport(nil, false).RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	parent.End()
+	spans := telemetrytest.Named(sr, "HTTP GET")
+	if len(spans) != 4 {
+		t.Fatalf("client spans: %d", len(spans))
+	}
+	for i, wantErr := range []bool{false, true, true, true} {
+		if got := spans[i].Status().Code == codes.Error; got != wantErr {
+			t.Fatalf("span %d (%s): error=%v, want %v", i, telemetrytest.Attr(spans[i], "http.response.status_code"), got, wantErr)
+		}
 	}
 }

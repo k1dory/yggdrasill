@@ -131,6 +131,8 @@ data:
       endpoint: {{ .Values.tracing.endpoint | quote }}
       protocol: {{ .Values.tracing.protocol | quote }}
       sampler_ratio: {{ .Values.tracing.samplerRatio }}
+      # SANDBOXD_SAMPLING_KEY in existingSecret: replicas decide alike; unset: a key per process
+      sampling_key: ${SANDBOXD_SAMPLING_KEY}
       record_statements: {{ .Values.tracing.recordStatements }}
     {{- end }}
 ---

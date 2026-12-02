@@ -108,7 +108,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 	telemetry.SetBuild(buildVersion())
 	if cfg.Tracing.Enabled {
 		shutdown, err := telemetry.StartTracing(ctx, telemetry.TracingConfig{Endpoint: cfg.Tracing.Endpoint,
-			Protocol: cfg.Tracing.Protocol, SamplerRatio: *cfg.Tracing.SamplerRatio}, buildVersion())
+			Protocol: cfg.Tracing.Protocol, SamplerRatio: *cfg.Tracing.SamplerRatio, SamplingKey: []byte(cfg.Tracing.SamplingKey)}, buildVersion())
 		if err != nil {
 			return err
 		}

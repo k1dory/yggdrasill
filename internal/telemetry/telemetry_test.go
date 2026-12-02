@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -138,13 +139,13 @@ func TestRouteIsThePatternNotThePath(t *testing.T) {
 // A sampled traceparent from the wire does not force a trace to be kept: at ratio 0 nothing
 // is, whatever the caller says; a span under a local parent follows it.
 func TestSamplerDoesNotTrustTheCallersFlag(t *testing.T) {
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(Sampler(0)))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(Sampler(0, nil)))
 	remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true})
 	_, span := tp.Tracer("t").Start(trace.ContextWithRemoteSpanContext(context.Background(), remote), "server")
 	if span.SpanContext().IsSampled() {
 		t.Fatal("ratio 0 kept a trace because the caller's traceparent said sampled")
 	}
-	all := sdktrace.NewTracerProvider(sdktrace.WithSampler(Sampler(1)))
+	all := sdktrace.NewTracerProvider(sdktrace.WithSampler(Sampler(1, nil)))
 	ctx, parent := all.Tracer("t").Start(context.Background(), "root")
 	_, child := all.Tracer("t").Start(ctx, "child")
 	if !parent.SpanContext().IsSampled() || !child.SpanContext().IsSampled() || child.SpanContext().TraceID() != parent.SpanContext().TraceID() {
@@ -218,5 +219,36 @@ func TestLogHandlerCountsErrors(t *testing.T) {
 		if got := count(c, k) - before[key]; got != want {
 			t.Errorf("errors_total{component=%s,kind=%s} grew by %v, want %v", c, k, got, want)
 		}
+	}
+}
+
+// A caller who picks remote trace ids cannot force them into the sample: ids whose low 64
+// bits are zero (always kept by the SDK's ratio sampler) are kept only as often as any other.
+// With one key the decision is stable for a trace; a second key decides independently.
+func TestSamplerKeysRemoteTraceIDs(t *testing.T) {
+	key := []byte("replica-shared-key")
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(Sampler(0.01, key)))
+	kept := 0
+	for i := range 1000 {
+		var id trace.TraceID
+		binary.BigEndian.PutUint64(id[:8], uint64(i)+1) // high bits vary, low 64 bits zero
+		remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: id, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true})
+		ctx := trace.ContextWithRemoteSpanContext(context.Background(), remote)
+		_, a := tp.Tracer("t").Start(ctx, "a")
+		_, b := tp.Tracer("t").Start(ctx, "b")
+		if a.SpanContext().IsSampled() != b.SpanContext().IsSampled() {
+			t.Fatal("one trace got two decisions under one key")
+		}
+		if a.SpanContext().IsSampled() {
+			kept++
+		}
+	}
+	if kept > 40 { // 1% of 1000 is 10; zero low bits must not raise that to ~100%
+		t.Fatalf("crafted trace ids kept %d of 1000 at ratio 0.01", kept)
+	}
+	all := sdktrace.NewTracerProvider(sdktrace.WithSampler(Sampler(1, key)))
+	remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{9}, SpanID: trace.SpanID{1}, Remote: true})
+	if _, s := all.Tracer("t").Start(trace.ContextWithRemoteSpanContext(context.Background(), remote), "x"); !s.SpanContext().IsSampled() {
+		t.Fatal("ratio 1 dropped a remote trace")
 	}
 }
