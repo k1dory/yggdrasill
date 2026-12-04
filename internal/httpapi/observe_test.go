@@ -141,3 +141,25 @@ func spanNames[S interface{ Name() string }](spans []S) []string {
 	}
 	return out
 }
+
+// A credential in a request's path or query never reaches a server span: the span sees the
+// route's pattern and no query, while the handler still gets the path as it came.
+func TestServerSpanCarriesNoRawPathOrQuery(t *testing.T) {
+	sr := telemetrytest.Record(t)
+	p := newRound2Pod(t)
+	resp, body := call(t, "GET", p.s.platform.URL+"/v1/sandboxes/"+p.sb.ID+"?token=SECRETQ", "t0k", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("the handler did not get the real path: %d %s", resp.StatusCode, body)
+	}
+	_, _ = call(t, "GET", p.s.platform.URL+"/no-such/SECRETP?key=SECRETQ", "t0k", nil, nil)
+	for _, s := range sr.Ended() {
+		if s.SpanKind() != trace.SpanKindServer {
+			continue
+		}
+		for _, a := range s.Attributes() {
+			if v := a.Value.Emit(); strings.Contains(v, "SECRET") || strings.Contains(v, p.sb.ID) && a.Key == "url.path" {
+				t.Fatalf("server span %q has %s=%s", s.Name(), a.Key, v)
+			}
+		}
+	}
+}
