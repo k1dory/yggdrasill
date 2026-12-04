@@ -8,4 +8,12 @@
 #     paths: ["usr/local/lib/node_modules/**"]   # optional
 #     statement: the vulnerable function is not reachable (why)
 #     expired_at: 2026-12-31
-vulnerabilities: []
+vulnerabilities:
+  # node-tar 7.5.22 bundled inside npm (agent image). The fix is tar 8.0.0, and no npm release
+  # ships it yet (npm 12.2.3 depends on tar ^7.5.22). It bites only when npm extracts a crafted
+  # tarball; in the agent image that happens inside the sandbox pod, which is the isolation
+  # boundary already. Drop this entry once NPM_VERSION in hack/ci/versions.env brings tar 8.
+  - id: CVE-2026-140234
+    paths: ["usr/local/lib/node_modules/npm/**"]
+    statement: tar bundled in npm, no npm release with tar 8 yet; reached only by npm extracting a package inside the sandbox pod
+    expired_at: 2027-01-31
