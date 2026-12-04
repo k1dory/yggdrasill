@@ -219,7 +219,7 @@ func (c *Controller) run(ctx context.Context, a *model.Apply) (*model.Apply, err
 	if a != nil && c.owns(a, attempt) {
 		a.LeaseOwner, a.LeaseUntil = "", nil
 		if uerr := c.Store.UpdateApply(ctx, a); uerr != nil && c.Log != nil {
-			c.Log.Warn("apply: release lease", "id", a.ID, "err", uerr)
+			c.Log.Error("apply: release lease", "component", "apply", "kind", "lease_release", "id", a.ID, "err", uerr)
 		}
 	}
 	return a, err
@@ -391,7 +391,7 @@ func (c *Controller) stop(ctx context.Context, a *model.Apply, status, reason st
 func (c *Controller) refresh(ctx context.Context) {
 	for _, f := range c.Refresh {
 		if err := f(ctx); err != nil && c.Log != nil {
-			c.Log.Warn("apply: refresh after write", "err", err)
+			c.Log.Error("apply: refresh after write", "component", "apply", "kind", "refresh", "err", err)
 		}
 	}
 }

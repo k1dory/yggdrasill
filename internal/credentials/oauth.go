@@ -236,12 +236,12 @@ func (o *OAuth) Run(ctx context.Context) {
 func (o *OAuth) Tick(ctx context.Context) {
 	due, err := o.Store.DueOAuthCredentials(ctx, o.now(), 100)
 	if err != nil {
-		o.log().Warn("oauth credentials", "err", err)
+		o.log().Error("oauth credentials", "component", "credentials", "kind", "oauth_due", "err", err)
 		return
 	}
 	for _, c := range due {
 		if _, err := o.act(ctx, c.Tenant, c.Name, c.Generation); err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
-			o.log().Warn("oauth credential", "tenant", c.Tenant, "name", c.Name, "err", err)
+			o.log().Error("oauth credential", "component", "credentials", "kind", "oauth_refresh", "tenant", c.Tenant, "name", c.Name, "err", err)
 		}
 	}
 }

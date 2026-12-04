@@ -97,7 +97,7 @@ func (o *Orchestrator) keyedWake(ctx context.Context, sandboxID, runID string) e
 		return nil
 	}
 	if errors.Is(err, ErrRuntime) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrConflict) {
-		o.Log.Warn("wake for run failed", "sandbox", sandboxID, "run", runID, "err", err)
+		o.Log.Error("wake for run failed", "component", "orchestrator", "kind", "wake", "sandbox_id", sandboxID, "run_id", runID, "err", err)
 		return nil
 	}
 	return err
@@ -197,7 +197,7 @@ func (o *Orchestrator) recordSaid(ctx context.Context, sandboxID string, run *mo
 	defer cancel()
 	b, _ := json.Marshal(saidRecord{Run: run.ID, How: how})
 	if err := o.Store.NoteKeyedSaid(ctx, seed, string(b)); err != nil {
-		o.Log.Warn("record keyed message delivery", "sandbox", sandboxID, "run", run.ID, "err", err)
+		o.Log.Error("record keyed message delivery", "component", "idempotency", "kind", "keyed_delivery", "sandbox_id", sandboxID, "run_id", run.ID, "err", err)
 	}
 }
 
