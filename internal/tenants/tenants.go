@@ -131,7 +131,7 @@ func (s *Service) Refresh(ctx context.Context) error { return s.snap.Refresh(ctx
 func (s *Service) Watch(ctx context.Context, log *slog.Logger) {
 	s.snap.Watch(ctx, func(err error) {
 		if log != nil {
-			log.Error("tenant settings refresh failed, keeping the previous set", "err", err)
+			log.Error("tenant settings refresh failed, keeping the previous set", "component", "store", "kind", "refresh_tenants", "err", err)
 		}
 	})
 }

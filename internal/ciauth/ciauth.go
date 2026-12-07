@@ -210,11 +210,11 @@ func (s *Service) Exchange(ctx context.Context, raw string) (*Grant, error) {
 			return nil, s.refuse("the token was exchanged already", nil)
 		}
 		if s.Log != nil {
-			s.Log.Warn("ci auth: key issued although the write reported an error", "key", key.ID, "err", err)
+			s.Log.Error("ci auth: key issued although the write reported an error", "component", "ciauth", "kind", "issue_write", "key", key.ID, "err", err)
 		}
 	}
 	if n, perr := s.Keys.Store.PruneTrustedAPIKeys(ctx, s.now().Add(-24*time.Hour)); perr != nil && s.Log != nil {
-		s.Log.Warn("ci auth: prune keys", "err", perr)
+		s.Log.Error("ci auth: prune keys", "component", "ciauth", "kind", "prune", "err", perr)
 	} else if n > 0 && s.Log != nil {
 		s.Log.Info("ci auth: pruned expired keys", "n", n)
 	}

@@ -444,7 +444,7 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		ran, err := s.RunOnce(ctx)
 		if err != nil && s.Log != nil && ctx.Err() == nil {
-			s.Log.Error("git jobs", "err", err)
+			s.Log.Error("git jobs", "component", "gitsync", "kind", "claim_job", "err", err)
 		}
 		if ran {
 			continue
@@ -493,7 +493,7 @@ func (s *Service) runJob(ctx context.Context, job *model.GitJob) {
 		fin, cancel := s.finishContext(ctx)
 		defer cancel()
 		if err := s.jobs().FinishGitJob(fin, job.ID, s.owner(), job.Run, model.GitJobFailed, model.GitSyncError, msg); err != nil && s.Log != nil {
-			s.Log.Warn("git job: finish", "job", job.ID, "err", err)
+			s.Log.Error("git job: finish", "component", "gitsync", "kind", "finish_job", "job", job.ID, "err", err)
 		}
 	}
 	var d Delivery
@@ -577,14 +577,14 @@ func (s *Service) conclude(ctx context.Context, it *model.CatalogItem, job *mode
 	defer cancel()
 	if err := s.move(fin, job, status, done, retryAt); err != nil {
 		if s.Log != nil {
-			s.Log.Warn("git job: finish", "job", job.ID, "status", status, "err", err)
+			s.Log.Error("git job: finish", "component", "gitsync", "kind", "finish_job", "job", job.ID, "status", status, "err", err)
 		}
 		if errors.Is(err, store.ErrConflict) {
 			return // the holder's outcome counts
 		}
 	}
 	if _, err := s.Store.RecordGitHookIf(fin, it.Tenant, it.Name, *done, job.ID, job.Run); err != nil && s.Log != nil {
-		s.Log.Error("git hook: record outcome", "tenant", it.Tenant, "repository", it.Name, "err", err)
+		s.Log.Error("git hook: record outcome", "component", "gitsync", "kind", "record_hook", "tenant", it.Tenant, "repository", it.Name, "err", err)
 	}
 	s.emit(fin, it, "git.hook", done)
 }

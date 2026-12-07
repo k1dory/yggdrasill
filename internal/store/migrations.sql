@@ -370,6 +370,13 @@ $$;
 DROP TRIGGER IF EXISTS idempotency_keep_seeded ON idempotency;
 CREATE TRIGGER idempotency_keep_seeded BEFORE DELETE ON idempotency FOR EACH ROW EXECUTE FUNCTION idempotency_keep_seeded();
 
+-- step 13: unfinished runs by status
+-- The metrics collector counts queued and running runs on every cache refresh of every replica.
+-- Without an index that is a scan of the whole run history; the partial index holds only the
+-- unfinished rows, so the count stays proportional to the live work. Its predicate matches the
+-- query in StatusCounts.
+CREATE INDEX IF NOT EXISTS runs_unfinished_status ON runs (status) WHERE status IN ('queued', 'running');
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.
