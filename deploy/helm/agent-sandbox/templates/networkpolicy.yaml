@@ -32,8 +32,11 @@ metadata:
   namespace: {{ include "agent-sandbox.agentNamespace" . }}
   labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
 spec:
+  # netcheck: the probe sandboxd runs before the first agent pod — it must stand under the same
+  # policy to prove the CNI enforces it (internal/kube/netcheck.go).
   podSelector:
-    matchLabels: {agent-sandbox.io/role: agent}
+    matchExpressions:
+      - {key: agent-sandbox.io/role, operator: In, values: [agent, netcheck]}
   policyTypes: [Ingress, Egress]
   egress:
     - to:

@@ -266,7 +266,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 		k := cfg.Kube
 		rt = &kube.Runtime{Client: client, Cfg: kube.PodConfig{
 			Namespace: k.Namespace, Image: k.Image, ImagePullPolicy: k.ImagePullPolicy, ServiceAccount: k.ServiceAccount,
-			NetworkAttachment: k.NetworkAttachment, GatewayIP: k.GatewayIP, RegistrarURL: k.RegistrarURL, APIURL: k.APIURL,
+			NetworkAttachment: k.NetworkAttachment, CheckNetworkPolicy: k.NetworkAttachment == "", GatewayIP: k.GatewayIP, RegistrarURL: k.RegistrarURL, APIURL: k.APIURL,
 			TokenAudience: k.TokenAudience, RuntimeClassName: k.RuntimeClassName, StorageClass: k.StorageClass,
 			VolumeSize: k.VolumeSize, CPURequest: k.CPURequest, CPULimit: k.CPULimit, MemoryRequest: k.MemoryRequest,
 			MemoryLimit: k.MemoryLimit, HarnessCommand: k.HarnessCommand, HarnessResumeCommand: k.HarnessResumeCommand,
@@ -277,6 +277,17 @@ func serve(cfgPath string, log *slog.Logger) error {
 		}}
 		reg.Resolver = &kube.Resolver{Client: client, Namespace: k.Namespace, Audience: k.TokenAudience}
 		publishCA = rt.(*kube.Runtime).PublishGatewayCA
+		if k.NetworkAttachment == "" {
+			// The verdict early in the log (CreatePod waits for it anyway, and refuses agents
+			// while the cluster does not enforce the policy).
+			go func() {
+				if err := rt.(*kube.Runtime).EnsureNetworkPolicy(ctx); err != nil {
+					log.Error("network policy", "err", err)
+					return
+				}
+				log.Info("network policy", "verdict", "enforced")
+			}()
+		}
 	case "fake":
 		log.Warn("runtime fake: no pods are created")
 		rt = orchestrator.NewFakeRuntime()

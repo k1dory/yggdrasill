@@ -13,11 +13,16 @@
 #
 # ACCEPT_SKIP_BUILD=1 reuses images built before (IMAGE_PREFIX/ACCEPT_IMAGE_TAG); KIND_CLUSTER
 # and KIND_VLAN name the cluster and the network.
+#
+# ACCEPT_NETWORK (default cluster) picks the chart's network.type: cluster keeps the agents on
+# kindnet's network under the chart's NetworkPolicy (kindnet enforces it) and skips the VLAN,
+# Multus and whereabouts; vlan builds the VLAN described above.
 . "$(dirname "$0")/lib.sh"
 name=${KIND_CLUSTER:-acc}
 net=${KIND_VLAN:-sandbox-vlan}
 prefix=${IMAGE_PREFIX:-agent-sandbox}
 tag=$ACCEPT_IMAGE_TAG
+network=${ACCEPT_NETWORK:-cluster}
 kind=$(acc_kind)
 kubectl=$(acc_kubectl)
 export KUBECONFIG=$ACCEPT_OUT/kubeconfig
@@ -31,7 +36,8 @@ raw=https://raw.githubusercontent.com/k8snetworkplumbingwg
 
 up() {
   ci_docker
-  docker network inspect "$net" >/dev/null 2>&1 || docker network create --subnet 10.77.77.0/24 --gateway 10.77.77.254 "$net" >/dev/null
+  [ "$network" = vlan ] || [ "$network" = cluster ] || { echo "ACCEPT_NETWORK: vlan or cluster, not $network" >&2; return 2; }
+  [ "$network" = cluster ] || docker network inspect "$net" >/dev/null 2>&1 || docker network create --subnet 10.77.77.0/24 --gateway 10.77.77.254 "$net" >/dev/null
   if ! "$kind" get clusters 2>/dev/null | grep -qx "$name"; then
     "$kind" create cluster --name "$name" --image "$KIND_NODE_IMAGE" --config "$acc_dir/kind-cluster.yaml" --wait 180s
   fi
@@ -39,17 +45,19 @@ up() {
   # The VLAN: every worker a second interface; the first two are the gateway nodes. Every node
   # gets the macvlan plugin (kind's nodes carry only kindnet's plugins).
   local i=0 node workers gateways cni
+  workers=$("$kind" get nodes --name "$name" | grep -v control-plane | sort)
+  gateways=$(echo "$workers" | head -2 | tr '\n' ' ')
+  if [ "$network" = vlan ]; then
   cni=$(manifest "cni-plugins-$CNI_PLUGINS_VERSION.tgz" "https://github.com/containernetworking/plugins/releases/download/$CNI_PLUGINS_VERSION/cni-plugins-linux-$(ci_arch)-$CNI_PLUGINS_VERSION.tgz")
   for node in $("$kind" get nodes --name "$name"); do
     # Streamed in: a node's /tmp is a tmpfs mounted over what docker cp would write to.
     docker exec -i "$node" tar -C /opt/cni/bin -xzf - ./macvlan < "$cni"
   done
-  workers=$("$kind" get nodes --name "$name" | grep -v control-plane | sort)
   for node in $workers; do
     i=$((i + 1))
     docker network inspect "$net" -f '{{range .Containers}}{{.Name}} {{end}}' | grep -qw "$node" || docker network connect --ip "10.77.77.$i" "$net" "$node"
   done
-  gateways=$(echo "$workers" | head -2 | tr '\n' ' ')
+  fi
   # A real node's net.ipv4.ip_unprivileged_port_start is 1024; Docker sets 0 in its containers,
   # which let a non-root gateway bind DNS on :53 here and nowhere else. The kind nodes' host
   # network (where the hostNetwork gateway runs) gets the real value back.
@@ -58,7 +66,8 @@ up() {
   k label nodes $gateways agent-sandbox.io/gateway=true --overwrite >/dev/null
   # shellcheck disable=SC2086
   k taint nodes $gateways agent-sandbox.io/gateway=true:NoSchedule --overwrite >/dev/null
-  echo "nodes: gateways $gateways(10.77.77.1, 10.77.77.2), agents $(echo "$workers" | tail -n +3 | tr '\n' ' ')"
+  echo "nodes: gateways $gateways, agents $(echo "$workers" | tail -n +3 | tr '\n' ' '), network $network"
+  if [ "$network" = vlan ]; then
   # Multus (the pods' second interface) and whereabouts (its addresses, cluster-wide).
   # The release's manifest names the moving tag snapshot-thick (the development branch's latest
   # build, which changes under us): the image of that release is pinned instead.
@@ -79,6 +88,7 @@ up() {
     return 1
   }
   k -n kube-system rollout status ds/whereabouts --timeout=300s
+  fi
   # PostgreSQL in the cluster.
   k get ns "$ACCEPT_NAMESPACE" >/dev/null 2>&1 || k create ns "$ACCEPT_NAMESPACE" >/dev/null
   sed "s|__POSTGRES_IMAGE__|$POSTGRES_IMAGE|" "$acc_dir/postgres.yaml" | k -n "$ACCEPT_NAMESPACE" apply -f - >/dev/null
@@ -98,10 +108,12 @@ up() {
 # 10.77.77.1, the images loaded into the nodes, a harness that prints its task (no LLM in CI),
 # a short reconciler interval, small agent pods.
 values() {
+  local gwip=10.77.77.1
+  [ "$network" = cluster ] && gwip=10.96.77.1 # a free address in kind's service CIDR
   cat <<V
 gateway:
   mode: node
-  ip: 10.77.77.1
+  ip: $gwip
   apiPort: 8080
   nodeSelector: { agent-sandbox.io/gateway: "true" }
 tolerations:
@@ -121,7 +133,24 @@ agent:
   harnessInput: ""
   harnessMode: ""
   versions: { stable: $prefix/agent:$tag }
+V
+  if [ "$network" = cluster ]; then
+    # kindnet routes pod traffic between nodes without a tunnel: a gateway node reaches pods from
+    # its own address, so the same addresses serve both directions of the policy.
+    local ips
+    ips=$(k get nodes -l agent-sandbox.io/gateway=true -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' | sed 's|.*|"&/32"|' | paste -sd, -)
+    cat <<V
 network:
+  type: cluster
+  cluster:
+    gatewayNodeCIDRs: [$ips]
+    gatewaySourceCIDRs: [$ips]
+V
+    return
+  fi
+  cat <<V
+network:
+  type: vlan
   name: sandbox-vlan
   master: eth1
   mode: private
@@ -148,6 +177,7 @@ run() {
   ACCEPT_CREDENTIALS_KEY=${ACCEPT_CREDENTIALS_KEY:-$(acc_kept_credentials_key "$ACCEPT_OUT/credentials-key")}
   export ACCEPT_CREDENTIALS_KEY
   export IMAGE_PREFIX=$prefix
+  export ACCEPT_NETWORK=$network
   "$acc_dir/run.sh" "$@"
 }
 

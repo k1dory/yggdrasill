@@ -242,16 +242,29 @@ phase_agent() {
   wait_sandbox "$sb" running
   pod=$(sandbox_pod "$sb")
   [ "$(pod_phase "$pod")" = Running ] || acc_fail "pod $pod is $(pod_phase "$pod")"
-  local vlan
-  vlan=$(kctl get pod "$pod" -o jsonpath='{.metadata.annotations.k8s\.v1\.cni\.cncf\.io/network-status}' | jq -r '.[] | .ips[]?' | grep -F "$ACCEPT_VLAN_PREFIX" | head -1 || true)
-  [ -n "$vlan" ] || acc_fail "the agent pod has no address on the VLAN ($ACCEPT_VLAN_PREFIX)"
+  local vlan where gw
+  gw=$(kctl get pod "$pod" -o jsonpath='{.spec.dnsConfig.nameservers[0]}')
+  if [ "$ACCEPT_NETWORK" = vlan ]; then
+    vlan=$(kctl get pod "$pod" -o jsonpath='{.metadata.annotations.k8s\.v1\.cni\.cncf\.io/network-status}' | jq -r '.[] | .ips[]?' | grep -F "$ACCEPT_VLAN_PREFIX" | head -1 || true)
+    [ -n "$vlan" ] || acc_fail "the agent pod has no address on the VLAN ($ACCEPT_VLAN_PREFIX)"
+    where="VLAN address $vlan"
+  else
+    # The cluster network: no Multus, the chart's NetworkPolicy is the boundary. The gateway
+    # answers; the Kubernetes API, which any pod reaches without a policy, does not.
+    [ -z "$(kctl get pod "$pod" -o jsonpath='{.metadata.annotations.v1\.multus-cni\.io/default-network}')" ] || acc_fail "the agent pod is on a Multus network in network.type cluster"
+    kctl exec "$pod" -c agent -- timeout 5 bash -c "echo > /dev/tcp/$gw/443" || acc_fail "the agent pod does not reach the gateway $gw:443"
+    if kctl exec "$pod" -c agent -- bash -c 'timeout 5 bash -c "echo > /dev/tcp/$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT"' 2>/dev/null; then
+      acc_fail "the agent pod reaches the Kubernetes API: the NetworkPolicy is not enforced"
+    fi
+    where="cluster address $(kctl get pod "$pod" -o jsonpath='{.status.podIP}') under the NetworkPolicy (gateway $gw open, Kubernetes API closed)"
+  fi
   # The pod resolves the gateway's names and nothing else: its only resolver is the gateway.
-  kctl exec "$pod" -c agent -- getent hosts api.sandbox.internal | acc_contains "$ACCEPT_VLAN_PREFIX" || acc_fail "the pod does not resolve api.sandbox.internal to the gateway"
+  kctl exec "$pod" -c agent -- getent hosts api.sandbox.internal | acc_contains "$gw" || acc_fail "the pod does not resolve api.sandbox.internal to the gateway"
   if kctl exec "$pod" -c agent -- getent hosts example.com >/dev/null 2>&1; then acc_fail "the pod resolves a host no policy names"; fi
   run=$(new_run_done "$sb")
   save POD_UID="$(sandbox_pod_uid "$sb")"
   save RUN="$run"
-  evidence "sandbox $sb running as pod $pod on $(kctl get pod "$pod" -o jsonpath='{.spec.nodeName}') with VLAN address $vlan; names resolve through the gateway only; run $run done${ACCEPT_HARNESS_MARKER:+ with the harness marker}"
+  evidence "sandbox $sb running as pod $pod on $(kctl get pod "$pod" -o jsonpath='{.spec.nodeName}') with $where; names resolve through the gateway only; run $run done${ACCEPT_HARNESS_MARKER:+ with the harness marker}"
 }
 
 phase_replicas() {

@@ -97,7 +97,7 @@ jobs:
       - run: make ci-e2e-git
   acceptance:
     # The production acceptance (docs/acceptance.md) on a kind cluster shaped like production:
-    # two gateway nodes on a VLAN, Multus, PostgreSQL in the cluster, the images built here;
+    # two gateway nodes, agents under NetworkPolicy, PostgreSQL in the cluster, the images built here;
     # install, the Git path to a running agent, a replica lost, an agent pod and the database
     # lost, an upgrade, a backup restored. The report is an artifact (the dump and the
     # kubeconfig of the throwaway cluster are not).
