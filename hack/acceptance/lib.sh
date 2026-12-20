@@ -25,6 +25,8 @@ ACCEPT_DB_RESTORE=${ACCEPT_DB_RESTORE:-}
 ACCEPT_API_URLS=${ACCEPT_API_URLS:-}
 ACCEPT_HARNESS_MARKER=${ACCEPT_HARNESS_MARKER:-}
 ACCEPT_VLAN_PREFIX=${ACCEPT_VLAN_PREFIX:-10.77.77.}
+# The chart's network.type of the release under test: cluster (NetworkPolicy) or vlan (Multus).
+ACCEPT_NETWORK=${ACCEPT_NETWORK:-cluster}
 ACCEPT_ADMIN_TOKEN=${ACCEPT_ADMIN_TOKEN:-}
 # The Secret's keys that must survive a second install: unset, the value already in the Secret
 # stays (a fresh PREVIEW_TICKET_KEY only when there is none; no CREDENTIALS_KEY, no credentials API).

@@ -38,18 +38,21 @@ type PodConfig struct {
 	ImagePullPolicy   string
 	ServiceAccount    string
 	NetworkAttachment string // Multus NetworkAttachmentDefinition name (namespace/name allowed)
-	GatewayIP         string // DNS server and HTTP gateway for the pod
-	RegistrarURL      string // reachable WITHOUT a client cert, e.g. https://registrar.sandbox.internal:8443
-	APIURL            string // agent-facing API behind mTLS, e.g. https://api.sandbox.internal
-	TokenAudience     string
-	RuntimeClassName  string // "" = runc, "gvisor" / "kata" later
-	StorageClass      string
-	VolumeSize        string
-	CPURequest        string
-	CPULimit          string
-	MemoryRequest     string
-	MemoryLimit       string
-	HarnessCommand    string // run by agent-runner; task in $SANDBOX_TASK and stdin
+	// CheckNetworkPolicy (cluster network, no NetworkAttachment): before the first agent pod,
+	// prove with a probe pod that the agents' NetworkPolicy is enforced (netcheck.go).
+	CheckNetworkPolicy bool
+	GatewayIP          string // DNS server and HTTP gateway for the pod
+	RegistrarURL       string // reachable WITHOUT a client cert, e.g. https://registrar.sandbox.internal:8443
+	APIURL             string // agent-facing API behind mTLS, e.g. https://api.sandbox.internal
+	TokenAudience      string
+	RuntimeClassName   string // "" = runc, "gvisor" / "kata" later
+	StorageClass       string
+	VolumeSize         string
+	CPURequest         string
+	CPULimit           string
+	MemoryRequest      string
+	MemoryLimit        string
+	HarnessCommand     string // run by agent-runner; task in $SANDBOX_TASK and stdin
 	// HarnessResumeCommand continues an interrupted run: $SANDBOX_SESSION is the harness's
 	// conversation id, $SANDBOX_RESUME_PROMPT the text to continue with, $SANDBOX_RESUME_OF the
 	// interrupted run. Empty: the task is simply run again.
@@ -211,6 +214,8 @@ const AnnotationVersion = "agent-sandbox.io/agent-version"
 type Runtime struct {
 	Client kubernetes.Interface
 	Cfg    PodConfig
+
+	net netGate // cluster network only: is the agents' NetworkPolicy enforced (netcheck.go)
 }
 
 // NewClient builds a clientset from in-cluster config or a kubeconfig path.
@@ -267,9 +272,27 @@ func (r *Runtime) EnsureVolume(ctx context.Context, sb *model.Sandbox) error {
 	return err
 }
 
-// CreatePod builds the hardened agent pod. The pod has a single interface, provided by
-// Multus as its default network, so there is no cluster network, no Service, no CoreDNS.
+// podAnnotations: the agent version and, with a NetworkAttachment, Multus's default network.
+// Without one the pod is on the cluster network and NetworkPolicy (the chart's, enforced on the
+// node) is what lets it reach the gateway and nothing else.
+func podAnnotations(c PodConfig, image string) map[string]string {
+	a := map[string]string{AnnotationVersion: image}
+	if c.NetworkAttachment != "" {
+		// Multus: use the sandbox VLAN as the pod's ONLY network.
+		a["v1.multus-cni.io/default-network"] = c.NetworkAttachment
+	}
+	return a
+}
+
+// CreatePod builds the hardened agent pod. Its single interface is either the sandbox VLAN
+// (Multus default network) or the cluster network under NetworkPolicy; in both cases DNS is the
+// gateway's, never CoreDNS.
 func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, error) {
+	// On the cluster network the NetworkPolicy is the agent's only boundary: no agent pod until
+	// the cluster has been seen to enforce it.
+	if err := r.EnsureNetworkPolicy(ctx); err != nil {
+		return "", err
+	}
 	c := r.Cfg.effective(sb)
 	requests := corev1.ResourceList{}
 	limits := corev1.ResourceList{}
@@ -373,11 +396,7 @@ func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, err
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: podName(sb), Namespace: c.Namespace, Labels: r.labels(sb),
-			Annotations: map[string]string{
-				// Multus: use the sandbox VLAN as the pod's ONLY network.
-				"v1.multus-cni.io/default-network": c.NetworkAttachment,
-				AnnotationVersion:                  image,
-			},
+			Annotations: podAnnotations(c, image),
 		},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            c.ServiceAccount,

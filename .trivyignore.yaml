@@ -17,6 +17,10 @@ vulnerabilities:
     paths: ["usr/local/lib/node_modules/npm/**"]
     statement: tar bundled in npm, no npm release with tar 8 yet; reached only by npm extracting a package inside the sandbox pod
     expired_at: 2027-01-31
+  - id: CVE-2026-140119
+    paths: ["usr/local/lib/node_modules/npm/**"]
+    statement: same node-tar 7.5.22 in npm as CVE-2026-140234, fixed only in tar 8; reached only by npm extracting a package inside the sandbox pod
+    expired_at: 2027-01-31
   - id: CVE-2026-140230
     paths: ["usr/local/lib/node_modules/npm/**"]
     statement: same node-tar 7.5.22 in npm as CVE-2026-140234, fixed only in tar 8; reached only by npm extracting a package inside the sandbox pod
@@ -90,6 +94,10 @@ vulnerabilities:
     statement: same node-tar 7.5.22 in npm as CVE-2026-140234, fixed only in tar 8; reached only by npm extracting a package inside the sandbox pod
     expired_at: 2027-01-31
   - id: CVE-2026-140252
+    paths: ["usr/local/lib/node_modules/npm/**"]
+    statement: same node-tar 7.5.22 in npm as CVE-2026-140234, fixed only in tar 8; reached only by npm extracting a package inside the sandbox pod
+    expired_at: 2027-01-31
+  - id: CVE-2026-140118
     paths: ["usr/local/lib/node_modules/npm/**"]
     statement: same node-tar 7.5.22 in npm as CVE-2026-140234, fixed only in tar 8; reached only by npm extracting a package inside the sandbox pod
     expired_at: 2027-01-31
