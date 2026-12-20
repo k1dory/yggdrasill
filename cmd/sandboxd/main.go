@@ -282,7 +282,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 			// while the cluster does not enforce the policy).
 			go func() {
 				if err := rt.(*kube.Runtime).EnsureNetworkPolicy(ctx); err != nil {
-					log.Error("network policy", "err", err)
+					log.Error("network policy", "component", "kube", "kind", "network_policy", "err", err)
 					return
 				}
 				log.Info("network policy", "verdict", "enforced")

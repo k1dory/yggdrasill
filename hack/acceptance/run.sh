@@ -105,10 +105,15 @@ diagnose() {
     done
     if [ -n "${SB:-}" ] && [ -n "${API:-}" ]; then echo "== sandbox $SB"; get_json "$API/v1/sandboxes/$SB" 2>&1; echo; fi
     # Every node's Multus (one pod picked at random is usually a gateway's, not the agent's node).
-    echo "== multus"; "$kubectl" -n kube-system logs -l app=multus -c kube-multus --prefix --tail=25 --max-log-requests=8 2>&1 || true
-    echo "== networks of the agent pods"
-    "$kubectl" -n "$ACCEPT_NAMESPACE" get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.k8s\.v1\.cni\.cncf\.io/networks}{" "}{.metadata.annotations.k8s\.v1\.cni\.cncf\.io/network-status}{"\n"}{end}' 2>&1 | grep '^agent-' || true
-    echo "== whereabouts"; "$kubectl" -n kube-system logs ds/whereabouts --tail=40 2>&1 || true
+    if [ "$ACCEPT_NETWORK" = vlan ]; then
+      echo "== multus"; "$kubectl" -n kube-system logs -l app=multus -c kube-multus --prefix --tail=25 --max-log-requests=8 2>&1 || true
+      echo "== networks of the agent pods"
+      "$kubectl" -n "$ACCEPT_NAMESPACE" get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.k8s\.v1\.cni\.cncf\.io/networks}{" "}{.metadata.annotations.k8s\.v1\.cni\.cncf\.io/network-status}{"\n"}{end}' 2>&1 | grep '^agent-' || true
+      echo "== whereabouts"; "$kubectl" -n kube-system logs ds/whereabouts --tail=40 2>&1 || true
+    else
+      echo "== network policies"; "$kubectl" -n "$ACCEPT_NAMESPACE" get networkpolicy,svc -o wide 2>&1 || true
+      echo "== netcheck pods"; "$kubectl" -n "$ACCEPT_NAMESPACE" get pods -l agent-sandbox.io/role=netcheck -o wide 2>&1 || true
+    fi
   } > "$f"
   acc_log "diagnostics for $1 ($f):"
   head -400 "$f"
@@ -147,7 +152,9 @@ phase_preflight() {
   evidence "cluster: $("$kubectl" version -o json | jq -r .serverVersion.gitVersion), $("$kubectl" get nodes --no-headers | wc -l) nodes"
   [ -n "$ACCEPT_VALUES" ] && [ -f "$ACCEPT_VALUES" ] || acc_fail "ACCEPT_VALUES must name the values file for this cluster (images, gateway, network)"
   [ -n "$ACCEPT_DATABASE_URL" ] || acc_fail "ACCEPT_DATABASE_URL is required (the control plane's DSN)"
-  "$kubectl" get crd network-attachment-definitions.k8s.cni.cncf.io >/dev/null || acc_fail "Multus is not installed (no NetworkAttachmentDefinition CRD)"
+  if [ "$ACCEPT_NETWORK" = vlan ]; then
+    "$kubectl" get crd network-attachment-definitions.k8s.cni.cncf.io >/dev/null || acc_fail "Multus is not installed (no NetworkAttachmentDefinition CRD)"
+  fi
   local gw
   gw=$("$kubectl" get nodes -l agent-sandbox.io/gateway=true --no-headers | wc -l)
   [ "$gw" -ge "$ACCEPT_REPLICAS" ] || acc_fail "$gw gateway nodes labelled agent-sandbox.io/gateway=true, $ACCEPT_REPLICAS replicas asked"
