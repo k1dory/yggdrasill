@@ -1,0 +1,53 @@
+{{- if eq .Values.network.type "cluster" }}
+{{- if not (and .Values.network.cluster.gatewayNodeCIDRs .Values.network.cluster.gatewaySourceCIDRs) }}
+{{- fail "network.type cluster needs network.cluster.gatewayNodeCIDRs and gatewaySourceCIDRs" }}
+{{- end }}
+{{- if not (eq .Values.gateway.mode "node") }}
+{{- fail "network.type cluster needs gateway.mode node" }}
+{{- end }}
+# The gateway as agents see it: a fixed ClusterIP (gateway.ip) in front of the hostNetwork
+# gateway pods. Agents resolve every allowed name to it and speak TLS with their certificate;
+# DNS goes to sandboxd on the node address (dns_listen ${NODE_IP}:53).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agent-sandbox.fullname" . }}-gateway
+  labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: {{ .Values.gateway.ip }}
+  selector: {{- include "agent-sandbox.selector" . | nindent 4 }}
+  ports:
+    - { name: https, port: 443, targetPort: 443, protocol: TCP }
+    - { name: registrar, port: 8443, targetPort: 8443, protocol: TCP }
+    - { name: dns, port: 53, targetPort: 53, protocol: UDP }
+    - { name: dns-tcp, port: 53, targetPort: 53, protocol: TCP }
+---
+# Agents: out only to the gateway (TLS, registrar, DNS), in only from the gateway (preview).
+# Enforced by the node's CNI, so root inside the pod cannot lift it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-sandbox-agents
+  namespace: {{ include "agent-sandbox.agentNamespace" . }}
+  labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {agent-sandbox.io/role: agent}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        {{- range .Values.network.cluster.gatewayNodeCIDRs }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 8443}
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+  ingress:
+    - from:
+        {{- range .Values.network.cluster.gatewaySourceCIDRs }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+{{- end }}

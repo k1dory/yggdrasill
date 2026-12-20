@@ -150,9 +150,27 @@ agent:
   #  canary: registry.example.com/agent-sandbox/agent:1.5.0-rc1
   defaultVersion: ""
 
-# Multus NetworkAttachmentDefinition: the pod's ONLY network. macvlan in private mode so pods on
-# one node cannot see each other; whereabouts IPAM gives cluster-wide unique addresses.
+# How agent pods are isolated (network.type):
+#   vlan     Multus NetworkAttachmentDefinition is the pod's ONLY network: macvlan in private mode,
+#            whereabouts IPAM, gateway.ip is the gateway's address in that VLAN. Needs a VLAN on the
+#            nodes (own hardware only) and the in-pod firewall (agent.podFirewall).
+#   cluster  pods stay on the cluster network; a NetworkPolicy lets them reach only the gateway and
+#            lets only the gateway reach them (preview). gateway.ip is then the fixed ClusterIP of the
+#            gateway Service this chart creates (an unused address in the service CIDR). Needs a CNI
+#            that enforces NetworkPolicy (Calico, Cilium, or flannel + kube-network-policies) — with
+#            one that ignores it, agents have the whole network. Works on any cloud.
 network:
+  type: vlan
+  # cluster: the gateway runs hostNetwork, so the policy names gateway nodes by address.
+  cluster:
+    # agents -> gateway: the gateway nodes' addresses (the Service is translated before the
+    # policy sees the packet), e.g. ["192.168.0.172/32", "192.168.0.173/32"]
+    gatewayNodeCIDRs: []
+    # gateway -> agents (preview): the source address a gateway node uses towards pods. CNI-specific:
+    # flannel — the node's flannel.1 address (first address of its podCIDR, e.g. 10.244.1.0/32);
+    # Calico IPIP — its tunl0 address. Check with `ip route get <pod IP>` on the gateway node.
+    gatewaySourceCIDRs: []
+  # vlan:
   name: sandbox-vlan
   master: eth1            # node interface in the sandbox VLAN
   mode: private

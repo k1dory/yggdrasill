@@ -267,8 +267,21 @@ func (r *Runtime) EnsureVolume(ctx context.Context, sb *model.Sandbox) error {
 	return err
 }
 
-// CreatePod builds the hardened agent pod. The pod has a single interface, provided by
-// Multus as its default network, so there is no cluster network, no Service, no CoreDNS.
+// podAnnotations: the agent version and, with a NetworkAttachment, Multus's default network.
+// Without one the pod is on the cluster network and NetworkPolicy (the chart's, enforced on the
+// node) is what lets it reach the gateway and nothing else.
+func podAnnotations(c PodConfig, image string) map[string]string {
+	a := map[string]string{AnnotationVersion: image}
+	if c.NetworkAttachment != "" {
+		// Multus: use the sandbox VLAN as the pod's ONLY network.
+		a["v1.multus-cni.io/default-network"] = c.NetworkAttachment
+	}
+	return a
+}
+
+// CreatePod builds the hardened agent pod. Its single interface is either the sandbox VLAN
+// (Multus default network) or the cluster network under NetworkPolicy; in both cases DNS is the
+// gateway's, never CoreDNS.
 func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, error) {
 	c := r.Cfg.effective(sb)
 	requests := corev1.ResourceList{}
@@ -373,11 +386,7 @@ func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, err
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: podName(sb), Namespace: c.Namespace, Labels: r.labels(sb),
-			Annotations: map[string]string{
-				// Multus: use the sandbox VLAN as the pod's ONLY network.
-				"v1.multus-cni.io/default-network": c.NetworkAttachment,
-				AnnotationVersion:                  image,
-			},
+			Annotations: podAnnotations(c, image),
 		},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:            c.ServiceAccount,

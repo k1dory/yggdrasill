@@ -92,6 +92,11 @@ spec:
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
             - name: POD_NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            {{- if eq .Values.network.type "cluster" }}
+            # dns_listen: the node address the gateway Service sends DNS to
+            - name: NODE_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+            {{- end }}
             {{- if .Values.gateway.upstreamCAConfigMap }}
             - { name: SSL_CERT_DIR, value: "/etc/sandbox/upstream-ca:/etc/ssl/certs" }
             {{- end }}

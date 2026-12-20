@@ -84,3 +84,23 @@ func TestDefaultHarnessIsClaudeOverACP(t *testing.T) {
 		t.Fatalf("own ACP command: %+v", k)
 	}
 }
+
+// runtime kube needs an image and the gateway address; the network attachment is optional
+// (absent: the cluster network under NetworkPolicy).
+func TestKubeNetworkAttachmentIsOptional(t *testing.T) {
+	load := func(body string) error {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(path, []byte("api_token: x\nruntime: kube\npolicies_dir: policies\n"+body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		return err
+	}
+	if err := load("gateway:\n  ip: 10.96.77.1\nkube:\n  image: agent:1\n"); err != nil {
+		t.Fatalf("without network_attachment: %v", err)
+	}
+	if err := load("kube:\n  image: agent:1\n"); err == nil || !strings.Contains(err.Error(), "gateway.ip") {
+		t.Fatalf("without gateway.ip: %v", err)
+	}
+}

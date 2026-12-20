@@ -129,7 +129,7 @@ type Config struct {
 		Image             string `yaml:"image"`
 		ImagePullPolicy   string `yaml:"image_pull_policy"`
 		ServiceAccount    string `yaml:"service_account"`
-		NetworkAttachment string `yaml:"network_attachment"`
+		NetworkAttachment string `yaml:"network_attachment"` // "" = cluster network, isolated by NetworkPolicy
 		GatewayIP         string `yaml:"gateway_ip"`
 		RegistrarURL      string `yaml:"registrar_url"`
 		APIURL            string `yaml:"api_url"`
@@ -385,7 +385,9 @@ func Load(path string) (*Config, error) {
 		c.Kube.APIURL = "https://" + g.APIHost
 	}
 	if c.Runtime == "kube" {
-		for k, v := range map[string]string{"kube.image": c.Kube.Image, "kube.network_attachment": c.Kube.NetworkAttachment, "gateway.ip": g.IP} {
+		// kube.network_attachment is optional: without it pods use the cluster network and the
+		// gateway is reached at gateway.ip (a Service address), isolation by NetworkPolicy.
+		for k, v := range map[string]string{"kube.image": c.Kube.Image, "gateway.ip": g.IP} {
 			if v == "" {
 				return nil, fmt.Errorf("%s: %s is required for runtime kube", path, k)
 			}

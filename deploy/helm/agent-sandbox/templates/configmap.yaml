@@ -80,7 +80,12 @@ data:
       ip: {{ .Values.gateway.ip }}
       caddy_admin: http://127.0.0.1:2019
       caddyfile_out: /var/lib/sandboxd/Caddyfile
+      {{- if eq .Values.network.type "cluster" }}
+      # the gateway Service (gateway.ip) forwards DNS to the gateway node's own address
+      dns_listen: "${NODE_IP}:53"
+      {{- else }}
       dns_listen: "{{ .Values.gateway.ip }}:53"
+      {{- end }}
       preview_tls: {{ .Values.gateway.previewTls | quote }}
       access_log: {{ .Values.gateway.accessLog }}
     runtime: kube
@@ -89,7 +94,11 @@ data:
       image: "{{ .Values.agentImage.repository }}:{{ .Values.agentImage.tag }}"
       image_pull_policy: {{ .Values.agentImage.pullPolicy }}
       service_account: {{ .Values.agent.serviceAccount }}
+      {{- if eq .Values.network.type "cluster" }}
+      network_attachment: ""
+      {{- else }}
       network_attachment: {{ include "agent-sandbox.agentNamespace" . }}/{{ .Values.network.name }}
+      {{- end }}
       token_audience: {{ .Values.agent.tokenAudience }}
       runtime_class: {{ .Values.agent.runtimeClass | quote }}
       storage_class: {{ .Values.agent.storageClass | quote }}
@@ -107,7 +116,8 @@ data:
       harness_auth_method: {{ .Values.agent.harnessAuthMethod | quote }}
       resume_prompt: {{ .Values.agent.resumePrompt | quote }}
       termination_seconds: {{ .Values.agent.terminationSeconds }}
-      pod_firewall: {{ .Values.agent.podFirewall }}
+      {{- /* cluster: NetworkPolicy on the node isolates the pod; no NET_ADMIN init container */}}
+      pod_firewall: {{ and .Values.agent.podFirewall (ne .Values.network.type "cluster") }}
       gateway_ca_configmap: {{ .Values.agent.gatewayCaConfigMap | quote }}
       env:
         {{- range $k, $v := .Values.agent.env }}

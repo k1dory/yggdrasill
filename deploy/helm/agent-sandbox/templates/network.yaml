@@ -1,3 +1,4 @@
+{{- if ne .Values.network.type "cluster" }}
 # Requires Multus and whereabouts to be installed on the cluster.
 #
 # Isolation: macvlan "private" keeps pods on one node from seeing each other, but pods on
@@ -30,3 +31,4 @@ spec:
         "routes": [ { "dst": "0.0.0.0/0", "gw": {{ .Values.network.ipam.gateway | quote }} } ]
       }
     }
+{{- end }}
