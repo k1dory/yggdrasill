@@ -540,6 +540,7 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 	prompt := firstPrompt(run, sess.fresh, instructions, cl.resumePrompt, cl.isCommand)
 	turnTimeout := acpTurnTimeout()
 	for {
+		cl.takeRefusal() // one of an earlier turn says nothing about this one
 		inputs.setTurn(true)
 		turnCtx, endTurn := context.WithTimeout(ctx, turnTimeout)
 		release := cl.guard(turnCtx)
@@ -571,7 +572,9 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 			emit(line)
 		}
 		emit(harness.ACPLine{Type: harness.ACPTurnEnd, StopReason: string(resp.StopReason)}.String())
-		if resp.StopReason == acp.StopReasonCancelled {
+		// OpenCode 2 ends a turn as cancelled when a permission request was refused: the turn is
+		// over, the session and the conversation are not. Any other cancellation ends the run.
+		if resp.StopReason == acp.StopReasonCancelled && (ctx.Err() != nil || overran || !cl.takeRefusal()) {
 			return 1
 		}
 		chat.turnEnded()
@@ -914,6 +917,16 @@ type acpClient struct {
 	// cost is the session's cost as the agent last reported it (usage_update, cumulative).
 	cost     float64
 	costSeen bool
+	refused  bool // a permission request of the current turn was not granted (takeRefusal)
+}
+
+// takeRefusal reports whether a permission request was refused since the last call.
+func (a *acpClient) takeRefusal() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	was := a.refused
+	a.refused = false
+	return was
 }
 
 var _ acp.Client = (*acpClient)(nil)
@@ -1190,6 +1203,7 @@ pick:
 	// OpenCode and Hermes send the change's full diff only here, in the tool call the request is
 	// about; the call's own updates may refine it (withDiffsLocked).
 	a.withDiffsLocked(&l, diffs)
+	a.refused = a.refused || !granted(l.Decision)
 	// Requests are dispatched independently of ordered session notifications.
 	// A permission callback may overtake text chunks, so only the notification
 	// stream and the prompt response may flush the pending assistant message.
@@ -1230,10 +1244,16 @@ func (a *acpClient) askPermission(ctx context.Context, p acp.RequestPermissionRe
 	}
 	l.Decision = outcome
 	a.mu.Lock()
+	a.refused = a.refused || !granted(outcome)
 	a.emit(l.String())
 	a.emit(harness.ACPLine{Type: harness.ACPResolved, RequestID: req.ID, Outcome: outcome, By: by}.String())
 	a.mu.Unlock()
 	return resp, nil
+}
+
+// granted: the decision recorded for a permission request let the action through.
+func granted(decision string) bool {
+	return decision == string(acp.PermissionOptionKindAllowOnce) || decision == string(acp.PermissionOptionKindAllowAlways)
 }
 
 // maxRequestLine bounds an acp.request line well under the output's line limit: a request a

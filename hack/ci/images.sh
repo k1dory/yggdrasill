@@ -134,6 +134,7 @@ DOCKERFILE
 echo "== agent image: the ACP agents open sessions from the shipped profiles, offline"
 acp_in_image "$agent" TestACPCodexExampleCreatesSession TestACPOpenCodeExampleCreatesAndLoadsASession \
   TestACPCodexExampleReachesTheModelThroughTheGateway TestACPOpenCodeExampleAnswersThroughTheGateway \
+  TestACPOpenCodeExampleRunsNoPluginOfTheRepository \
   TestACPClaudeExampleTakesTheSystemPromptAndMode TestACPCodexChatGPTExampleReachesTheModelThroughTheGateway
 
 echo "== agent-hermes image: Hermes pinned and labelled, a sandbox agent image, its ACP session offline"

@@ -102,7 +102,7 @@ func modelCallThroughGateway(t *testing.T, example, name, bin string, host strin
 		t.Fatal(err)
 	}
 	for k, v := range profile.Env {
-		t.Setenv(k, v)
+		t.Setenv(k, emptyConfigDir(t, k, v))
 	}
 	for _, f := range homeEnv {
 		for k, v := range f(home) {
