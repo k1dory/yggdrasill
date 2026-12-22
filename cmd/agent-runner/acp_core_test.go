@@ -116,7 +116,7 @@ func (c *coreConn) Prompt(_ context.Context, p acp.PromptRequest) (acp.PromptRes
 
 func (c *coreConn) Cancel(context.Context, acp.CancelNotification) error { return nil }
 
-func (c *coreConn) Steer(_ context.Context, _ acp.SessionId, text string) (acpx.SteerOutcome, error) {
+func (c *coreConn) Steer(_ context.Context, _ acp.SessionId, text string, _ ...acp.ContentBlock) (acpx.SteerOutcome, error) {
 	c.call("steer " + text)
 	if c.steer == nil {
 		return acpx.SteerPromptRequired, nil
@@ -296,6 +296,13 @@ func TestACPContinuesTheSessionByResumeThenLoad(t *testing.T) {
 	}
 }
 
+func systemPromptText(p *acp.SystemPrompt) string {
+	if p == nil || len(p.Content) != 1 || p.Content[0].Text == nil {
+		return ""
+	}
+	return p.Content[0].Text.Text
+}
+
 // An agent that takes the client's system prompt gets the instructions as one (in session/new
 // and again in a load, which does not keep them), and the task alone; one that does not gets
 // them ahead of the first prompt of a new session, as before.
@@ -305,18 +312,18 @@ func TestACPInstructionsAsTheSystemPrompt(t *testing.T) {
 	native := &coreConn{init: acp.InitializeResponse{AgentCapabilities: acp.AgentCapabilities{LoadSession: true}}}
 	cl := &acpClient{systemPrompt: func() bool { return true }}
 	runCore(t, native, cl, &model.Run{Task: "go"})
-	if native.newReq.Meta[acpx.SystemPromptMetaKey] != "Be brief." || native.prompts[0] != "go" {
-		t.Fatalf("system prompt: meta %v prompt %q", native.newReq.Meta, native.prompts[0])
+	if systemPromptText(native.newReq.SystemPrompt) != "Be brief." || native.prompts[0] != "go" {
+		t.Fatalf("system prompt: %+v prompt %q", native.newReq.SystemPrompt, native.prompts[0])
 	}
 	runCore(t, native, cl, &model.Run{Task: "more", Session: "sess_new", ResumeOf: "r", Mode: model.RunMessage})
-	if native.loadReq == nil || native.loadReq.Meta[acpx.SystemPromptMetaKey] != "Be brief." {
+	if native.loadReq == nil || systemPromptText(native.loadReq.SystemPrompt) != "Be brief." {
 		t.Fatalf("load keeps the system prompt: %+v", native.loadReq)
 	}
 
 	prefixed := &coreConn{}
 	runCore(t, prefixed, &acpClient{systemPrompt: func() bool { return false }}, &model.Run{Task: "go"})
-	if prefixed.newReq.Meta != nil || !strings.HasPrefix(prefixed.prompts[0], "<instructions>\nBe brief.\n</instructions>") {
-		t.Fatalf("prefix: meta %v prompt %q", prefixed.newReq.Meta, prefixed.prompts[0])
+	if prefixed.newReq.SystemPrompt != nil || !strings.HasPrefix(prefixed.prompts[0], "<instructions>\nBe brief.\n</instructions>") {
+		t.Fatalf("prefix: %+v prompt %q", prefixed.newReq.SystemPrompt, prefixed.prompts[0])
 	}
 }
 
@@ -329,16 +336,16 @@ func TestACPDiffsFromPermissionAndReplacement(t *testing.T) {
 	ctx := context.Background()
 	diff := []acp.ToolCallContent{acp.ToolDiffContent("/w/a.txt", "new", "old")}
 	_, _ = cl.RequestPermission(ctx, acp.RequestPermissionRequest{SessionId: "s",
-		ToolCall: acp.ToolCallUpdate{ToolCallId: "c1", Content: diff},
+		ToolCall: acp.ToolCallUpdate{ToolCallId: "c1", Content: acp.PatchSet(diff)},
 		Options:  []acp.PermissionOption{{OptionId: "y", Kind: acp.PermissionOptionKindAllowOnce}}})
 	_ = cl.SessionUpdate(ctx, acp.SessionNotification{SessionId: "s", Update: acp.UpdateToolCall("c1",
 		acp.WithUpdateStatus(acp.ToolCallStatusInProgress), acp.WithUpdateContent(diff))})
 	real := []acp.ToolCallContent{acp.ToolDiffContent("/w/a.txt", "newer", "old")}
 	_ = cl.SessionUpdate(ctx, acp.SessionNotification{SessionId: "s", Update: acp.UpdateToolCall("c1", acp.WithUpdateContent(real))})
 	del := acp.ToolDiffContent("/w/gone.txt", "")
-	del.Diff.Meta = map[string]any{"kind": "delete"}
+	del.Diff.Meta, _ = acp.NewMeta(map[string]any{"kind": "delete"})
 	mv := acp.ToolDiffContent("/w/new.go", "")
-	mv.Diff.Meta = map[string]any{"kind": "update", "diff_git_patch": map[string]any{"oldPath": "/w/old.go", "text": "…"}}
+	mv.Diff.Meta, _ = acp.NewMeta(map[string]any{"kind": "update", "diff_git_patch": map[string]any{"oldPath": "/w/old.go", "text": "…"}})
 	_ = cl.SessionUpdate(ctx, acp.SessionNotification{SessionId: "s", Update: acp.StartToolCall("c2", "patch",
 		acp.WithStartContent([]acp.ToolCallContent{del, mv}))})
 
@@ -383,7 +390,7 @@ func TestACPUsagePerTurn(t *testing.T) {
 		}
 		return out
 	}
-	cached := func(n int) *int { return &n }
+	cached := func(n int64) *int64 { return &n }
 
 	totals := []acp.Usage{{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedReadTokens: cached(50)},
 		{InputTokens: 250, OutputTokens: 30, TotalTokens: 280, CachedReadTokens: cached(120)}}
@@ -433,8 +440,8 @@ func TestACPUsagePerTurn(t *testing.T) {
 	}
 
 	// Reasoning: inside the output (total = input + output) stays; beside it is added.
-	thought := func(total int) []model.Usage {
-		th := 40
+	thought := func(total int64) []model.Usage {
+		th := int64(40)
 		c := &coreConn{prompt: func(int, string) (acp.PromptResponse, error) {
 			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: &acp.Usage{InputTokens: 100, OutputTokens: 60, ThoughtTokens: &th, TotalTokens: total}}, nil
 		}}
@@ -842,7 +849,7 @@ func TestACPThoughtLevelFollowsTheModel(t *testing.T) {
 }
 
 // Through the real SDK connection and the wire: a notice between two chunks of a message is
-// written as a notice (not as a session title, which the SDK decodes it as), and the message
+// written as a notice and the message
 // stays one message.
 func TestACPNoticeBetweenChunksKeepsTheMessageWhole(t *testing.T) {
 	lines := strings.Join([]string{
@@ -853,9 +860,8 @@ func TestACPNoticeBetweenChunksKeepsTheMessageWhole(t *testing.T) {
 	}, "\n") + "\n"
 	var mu sync.Mutex
 	var out []string
-	wire := acpx.NewWire(io.Discard, strings.NewReader(lines), acpx.WireOptions{Notices: true})
-	cl := &acpClient{wire: wire, emit: func(l string) { mu.Lock(); out = append(out, l); mu.Unlock() }}
-	wire.Connect(cl)
+	cl := &acpClient{emit: func(l string) { mu.Lock(); out = append(out, l); mu.Unlock() }}
+	acpx.Dial(cl, io.Discard, strings.NewReader(lines))
 	for i := 0; ; i++ {
 		cl.mu.Lock()
 		n := cl.msg.Len()
@@ -913,12 +919,12 @@ func TestACPReportsReasoningPlanNoticesAndCompaction(t *testing.T) {
 		{Content: "read", Status: acp.PlanEntryStatusCompleted, Priority: acp.PlanEntryPriorityHigh},
 		{Content: "fix", Status: acp.PlanEntryStatusInProgress, Priority: acp.PlanEntryPriorityMedium}}}})
 	title := "Fix the parser"
-	up(acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{SessionUpdate: "session_info_update", Title: &title}})
-	cl.extraUpdate(acpx.ExtraUpdate{SessionID: "s", Notice: &acpx.Notice{Severity: "warning", Title: "Context 90% full"}})
-	cl.extraUpdate(acpx.ExtraUpdate{SessionID: "s", Compaction: &acpx.Compaction{ID: "c1", Status: "in_progress"}})
-	cl.extraUpdate(acpx.ExtraUpdate{SessionID: "s", SummaryChunk: &acpx.CompactionSummaryChunk{ID: "c1", Text: "Earlier: "}})
-	cl.extraUpdate(acpx.ExtraUpdate{SessionID: "s", SummaryChunk: &acpx.CompactionSummaryChunk{ID: "c1", Text: "parser read."}})
-	cl.extraUpdate(acpx.ExtraUpdate{SessionID: "s", Compaction: &acpx.Compaction{ID: "c1", Status: "completed"}})
+	up(acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{SessionUpdate: "session_info_update", Title: acp.PatchSet(title)}})
+	up(acp.SessionUpdate{Notice: &acp.SessionUpdateNotice{SessionUpdate: "notice", Severity: "warning", Title: "Context 90% full"}})
+	up(acp.SessionUpdate{CompactionUpdate: &acp.SessionCompactionUpdate{SessionUpdate: "compaction_update", CompactionId: "c1", Status: "in_progress"}})
+	up(acp.SessionUpdate{CompactionSummaryChunk: &acp.SessionUpdateCompactionSummaryChunk{SessionUpdate: "compaction_summary_chunk", CompactionId: "c1", Content: acp.TextBlock("Earlier: ")}})
+	up(acp.SessionUpdate{CompactionSummaryChunk: &acp.SessionUpdateCompactionSummaryChunk{SessionUpdate: "compaction_summary_chunk", CompactionId: "c1", Content: acp.TextBlock("parser read.")}})
+	up(acp.SessionUpdate{CompactionUpdate: &acp.SessionCompactionUpdate{SessionUpdate: "compaction_update", CompactionId: "c1", Status: "completed"}})
 	cl.flush()
 
 	var got []harness.ACPLine
@@ -950,7 +956,7 @@ func TestACPReportsReasoningPlanNoticesAndCompaction(t *testing.T) {
 	lines = nil
 	cl.setReplaying(true)
 	up(acp.UpdateAgentMessageText("old"))
-	cl.extraUpdate(acpx.ExtraUpdate{Notice: &acpx.Notice{Severity: "info", Title: "old"}})
+	up(acp.SessionUpdate{Notice: &acp.SessionUpdateNotice{SessionUpdate: "notice", Severity: "info", Title: "old"}})
 	cl.setReplaying(false)
 	cl.flush()
 	if len(lines) != 0 {
@@ -1005,8 +1011,8 @@ func TestACPInstructionsDeliveredNatively(t *testing.T) {
 	t.Setenv("SANDBOX_INSTRUCTIONS", "Be brief.")
 	conn := &coreConn{}
 	runCore(t, conn, &acpClient{instructionsDelivered: true, systemPrompt: func() bool { return true }}, &model.Run{Task: "go"})
-	if conn.prompts[0] != "go" || conn.newReq.Meta != nil {
-		t.Fatalf("sent again: prompt %q meta %v", conn.prompts[0], conn.newReq.Meta)
+	if conn.prompts[0] != "go" || conn.newReq.SystemPrompt != nil {
+		t.Fatalf("sent again: prompt %q system %+v", conn.prompts[0], conn.newReq.SystemPrompt)
 	}
 }
 
@@ -1022,8 +1028,13 @@ func TestACPSessionMetaAndThoughtLevel(t *testing.T) {
 			selectOption("effort", acp.SessionConfigOptionCategoryThoughtLevel, "medium", "low", "medium", "high")}}}
 	cl := &acpClient{systemPrompt: func() bool { return true }}
 	runCore(t, conn, cl, &model.Run{Task: "go"})
-	opts, _ := conn.newReq.Meta["claudeCode"].(map[string]any)["options"].(map[string]any)
-	if opts["maxTurns"] != float64(40) || conn.newReq.Meta[acpx.SystemPromptMetaKey] != "Be brief." || !hasCall(conn, "set_config effort=high") {
+	var code struct {
+		Options struct {
+			MaxTurns int `json:"maxTurns"`
+		} `json:"options"`
+	}
+	_ = conn.newReq.Meta.Get("claudeCode", &code)
+	if code.Options.MaxTurns != 40 || systemPromptText(conn.newReq.SystemPrompt) != "Be brief." || !hasCall(conn, "set_config effort=high") {
 		t.Fatalf("new: meta %v calls %v", conn.newReq.Meta, conn.calls)
 	}
 	runCore(t, conn, cl, &model.Run{Task: "more", Session: "sess_new", ResumeOf: "r", Mode: model.RunMessage})
@@ -1063,5 +1074,39 @@ func TestACPAgentProcessGroupEndsWithTheRun(t *testing.T) {
 			t.Fatalf("the agent's background process %d outlived the run", pid)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A load the run gave up on does not stop the agent: the rest of the replay, coming while the new
+// session runs, is written nowhere, nor is its cost taken for this run's.
+func TestACPAbandonedLoadStaysOutOfTheOutput(t *testing.T) {
+	clearACPEnv(t)
+	cl := &acpClient{}
+	conn := &coreConn{init: acp.InitializeResponse{AgentCapabilities: acp.AgentCapabilities{LoadSession: true}}, loadErr: errors.New("too slow")}
+	up := func(id acp.SessionId, u acp.SessionUpdate) {
+		_ = cl.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: id, Update: u})
+	}
+	conn.prompt = func(int, string) (acp.PromptResponse, error) {
+		up("sess_old", acp.UpdateAgentMessageText("old history"))
+		up("sess_old", acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{SessionUpdate: "usage_update", Cost: &acp.Cost{Amount: 9, Currency: "USD"}}})
+		up("sess_new", acp.UpdateAgentMessageText("the answer"))
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+	_, lines := runCore(t, conn, cl, &model.Run{Task: "go", Session: "sess_old", ResumeOf: "r"})
+	out := strings.Join(lines, "\n")
+	if strings.Contains(out, "old history") || !strings.Contains(out, "the answer") || strings.Contains(out, `"cost_usd"`) {
+		t.Fatalf("lines: %s", out)
+	}
+}
+
+// Notices and compaction updates come only to a client that declares them, whoever answers; the
+// runner's transcript has one session, so subagent sessions are not declared.
+func TestACPDeclaresWhatItWrites(t *testing.T) {
+	for _, p := range []string{"", harness.PermissionsAllow, harness.PermissionsDeny, harness.PermissionsAsk} {
+		c := clientCapabilities(p)
+		b, _ := json.Marshal(c)
+		if c.Session == nil || c.Session.Notices == nil || c.Session.Compaction == nil || (c.Elicitation != nil) != (p == harness.PermissionsAsk) || strings.Contains(string(b), "ubagent") {
+			t.Errorf("%q: %s", p, b)
+		}
 	}
 }

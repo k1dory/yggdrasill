@@ -149,7 +149,7 @@ func TestACPOutputRegressionHelper(t *testing.T) {
 			os.Exit(3)
 		}
 		f := &oversizedDiffAgent{fakeAgent: &fakeAgent{log: log}}
-		c := acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
+		c := newAgentConnection(f)
 		f.connection.Store(c)
 		<-c.Done()
 		_ = log.Close()

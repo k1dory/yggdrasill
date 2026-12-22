@@ -57,9 +57,8 @@ func waitRequest(t *testing.T, lines func() []harness.ACPLine) harness.ACPLine {
 }
 
 func editRequest() acp.RequestPermissionRequest {
-	title := "Edit main.go"
-	return acp.RequestPermissionRequest{SessionId: "s", ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: &title,
-		Content: []acp.ToolCallContent{acp.ToolDiffContent("/w/main.go", "new", "old")}},
+	return acp.RequestPermissionRequest{SessionId: "s", ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: acp.PatchSet("Edit main.go"),
+		Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolDiffContent("/w/main.go", "new", "old")})},
 		Options: []acp.PermissionOption{
 			{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
 			{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce}}}
@@ -135,25 +134,26 @@ func TestACPAskPermissionTimeoutAndInvalid(t *testing.T) {
 // is the agent's; one that does not fit cancels the question. Without ask nobody is asked.
 func TestACPAskQuestion(t *testing.T) {
 	cl, lines := askClient(time.Minute)
-	form := acp.UnstableCreateElicitationRequest{Form: &acp.UnstableCreateElicitationForm{Mode: "form", Message: "Which database?",
-		RequestedSchema: acp.UnstableElicitationSchema{Type: "object", Required: []string{"db"},
-			Properties: map[string]any{"db": map[string]any{"type": "string", "oneOf": []any{map[string]any{"const": "pg"}}}}}}}
-	done := make(chan acp.UnstableCreateElicitationResponse)
-	go func() { r, _ := cl.UnstableCreateElicitation(context.Background(), form); done <- r }()
+	form := acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{Mode: "form", Message: "Which database?",
+		Session: &acp.ElicitationSessionScope{SessionId: "s"},
+		RequestedSchema: acp.ElicitationSchema{Type: "object", Required: []string{"db"},
+			Properties: map[string]acp.ElicitationPropertySchema{"db": {String: &acp.ElicitationPropertySchemaString{Type: "string", OneOf: []acp.EnumOption{{Const: "pg", Title: "PostgreSQL"}}}}}}}}
+	done := make(chan acp.CreateElicitationResponse)
+	go func() { r, _ := cl.CreateElicitation(context.Background(), form); done <- r }()
 	req := waitRequest(t, lines)
 	if req.Request.Kind != acpx.RequestForm || req.Request.Message != "Which database?" || !strings.Contains(string(req.Request.Schema), `"db"`) {
 		t.Fatalf("question: %+v", req.Request)
 	}
 	b, _ := json.Marshal(acpx.Reply{RequestID: req.Request.ID, Action: acpx.ActionAccept, Content: map[string]any{"db": "pg"}})
 	cl.reply(string(b))
-	if r := <-done; r.Accept == nil || r.Accept.Content["db"] != "pg" {
+	if r := <-done; r.Accept == nil || r.Accept.Content["db"].String == nil || string(*r.Accept.Content["db"].String) != "pg" {
 		t.Fatalf("answer: %+v", r)
 	}
 	if l := lines()[len(lines())-1]; l.Outcome != "accept" || l.By != "user" {
 		t.Fatalf("resolved: %+v", l)
 	}
 
-	go func() { r, _ := cl.UnstableCreateElicitation(context.Background(), form); done <- r }()
+	go func() { r, _ := cl.CreateElicitation(context.Background(), form); done <- r }()
 	time.Sleep(20 * time.Millisecond)
 	var second harness.ACPLine
 	for _, l := range lines() {
@@ -168,7 +168,7 @@ func TestACPAskQuestion(t *testing.T) {
 	}
 
 	nobody := &acpClient{permissions: harness.PermissionsAllow, emit: func(string) {}}
-	if r, _ := nobody.UnstableCreateElicitation(context.Background(), form); r.Cancel == nil {
+	if r, _ := nobody.CreateElicitation(context.Background(), form); r.Cancel == nil {
 		t.Fatalf("without ask: %+v", r)
 	}
 	if c := clientCapabilities(harness.PermissionsAsk); c.Elicitation == nil || c.Elicitation.Form == nil || c.Elicitation.Url == nil {
@@ -282,8 +282,8 @@ type authAsking struct {
 }
 
 func (a *authAsking) Authenticate(ctx context.Context, _ acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
-	r, _ := a.cl.UnstableCreateElicitation(ctx, acp.UnstableCreateElicitationRequest{Url: &acp.UnstableCreateElicitationUrl{
-		Mode: "url", Message: "Sign in", Url: "https://auth.example/device", ElicitationId: "e1"}})
+	r, _ := a.cl.CreateElicitation(ctx, acp.CreateElicitationRequest{Url: &acp.CreateElicitationUrl{
+		Mode: "url", Message: "Sign in", Url: "https://auth.example/device", ElicitationId: "e1", Session: &acp.ElicitationSessionScope{SessionId: "s"}}})
 	if r.Decline != nil {
 		return acp.AuthenticateResponse{}, errors.New("declined")
 	}
@@ -345,11 +345,10 @@ func TestACPPermissionRequestContextAndSize(t *testing.T) {
 	cl, lines := askClient(50 * time.Millisecond)
 	_ = cl.SessionUpdate(context.Background(), acp.SessionNotification{SessionId: "s", Update: acp.StartToolCall("call_1", "Apply patch",
 		acp.WithStartContent([]acp.ToolCallContent{acp.ToolDiffContent("/w/a.go", "new a", "old a")}))})
-	kind := acp.ToolKindExecute
 	p := editRequest()
-	p.ToolCall.Content = nil
-	p.ToolCall.Kind = &kind
-	p.ToolCall.RawInput = map[string]any{"command": "go generate"}
+	p.ToolCall.Content = acp.Patch[[]acp.ToolCallContent]{}
+	p.ToolCall.Kind = acp.PatchSet(acp.ToolKindExecute)
+	p.ToolCall.RawInput = acp.PatchSet(json.RawMessage(`{"command":"go generate"}`))
 	_, _ = cl.RequestPermission(context.Background(), p)
 	req := waitRequest(t, lines)
 	if len(req.Diffs) != 1 || req.Diffs[0].NewText != "new a" || req.Request.ToolKind != "execute" || !strings.Contains(string(req.Request.RawInput), "go generate") {
@@ -361,10 +360,11 @@ func TestACPPermissionRequestContextAndSize(t *testing.T) {
 	big.emit = func(l string) { raw = append(raw, l) }
 	huge := strings.Repeat("x", 100<<10)
 	p = editRequest()
-	p.ToolCall.Content = nil
+	var content []acp.ToolCallContent
 	for i := 0; i < 16; i++ {
-		p.ToolCall.Content = append(p.ToolCall.Content, acp.ToolDiffContent(fmt.Sprintf("/w/f%d", i), huge[:70<<10], huge[:50<<10]))
+		content = append(content, acp.ToolDiffContent(fmt.Sprintf("/w/f%d", i), huge[:70<<10], huge[:50<<10]))
 	}
+	p.ToolCall.Content = acp.PatchSet(content)
 	_, _ = big.RequestPermission(context.Background(), p)
 	var found bool
 	for _, l := range raw {
@@ -383,14 +383,14 @@ func TestACPPermissionRequestContextAndSize(t *testing.T) {
 // The agent's elicitation/complete answers the link question still waiting for the person.
 func TestACPElicitationCompleteResolvesTheLink(t *testing.T) {
 	cl, lines := askClient(time.Minute)
-	done := make(chan acp.UnstableCreateElicitationResponse)
+	done := make(chan acp.CreateElicitationResponse)
 	go func() {
-		r, _ := cl.UnstableCreateElicitation(context.Background(), acp.UnstableCreateElicitationRequest{Url: &acp.UnstableCreateElicitationUrl{
-			Mode: "url", Message: "Sign in to GitHub", Url: "https://github.com/login", ElicitationId: "e7"}})
+		r, _ := cl.CreateElicitation(context.Background(), acp.CreateElicitationRequest{Url: &acp.CreateElicitationUrl{
+			Mode: "url", Message: "Sign in to GitHub", Url: "https://github.com/login", ElicitationId: "e7", Session: &acp.ElicitationSessionScope{SessionId: "s"}}})
 		done <- r
 	}()
 	waitRequest(t, lines)
-	_ = cl.UnstableCompleteElicitation(context.Background(), acp.UnstableCompleteElicitationNotification{ElicitationId: "e7"})
+	_ = cl.CompleteElicitation(context.Background(), acp.CompleteElicitationNotification{ElicitationId: "e7"})
 	select {
 	case r := <-done:
 		if r.Accept == nil {
@@ -405,8 +405,9 @@ func TestACPElicitationCompleteResolvesTheLink(t *testing.T) {
 func TestACPQuestionDoesNotSplitAMessage(t *testing.T) {
 	cl, lines := askClient(30 * time.Millisecond)
 	_ = cl.SessionUpdate(context.Background(), acp.SessionNotification{SessionId: "s", Update: acp.UpdateAgentMessageText("Hel")})
-	_, _ = cl.UnstableCreateElicitation(context.Background(), acp.UnstableCreateElicitationRequest{Form: &acp.UnstableCreateElicitationForm{Mode: "form", Message: "?",
-		RequestedSchema: acp.UnstableElicitationSchema{Type: "object", Properties: map[string]any{}}}})
+	_, _ = cl.CreateElicitation(context.Background(), acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{Mode: "form", Message: "?",
+		Session:         &acp.ElicitationSessionScope{SessionId: "s"},
+		RequestedSchema: acp.ElicitationSchema{Type: "object", Properties: map[string]acp.ElicitationPropertySchema{}}}})
 	_ = cl.SessionUpdate(context.Background(), acp.SessionNotification{SessionId: "s", Update: acp.UpdateAgentMessageText("lo")})
 	cl.flush()
 	var msgs []string

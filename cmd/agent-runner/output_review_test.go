@@ -202,7 +202,7 @@ func TestACPFloodHelper(t *testing.T) {
 		os.Exit(3)
 	}
 	f := &floodAgent{fakeAgent: &fakeAgent{log: log}}
-	c := acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
+	c := newAgentConnection(f)
 	f.connection.Store(c)
 	<-c.Done()
 	os.Exit(0) // no Go test footer on the ACP transport

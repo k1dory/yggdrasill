@@ -85,13 +85,33 @@ func (f *fakeAgent) record(kind string, v any) {
 	_, _ = f.log.Write(append(b, '\n'))
 }
 
+// newAgentConnection is an agent's connection on stdin and stdout. It reads nothing before it is
+// whole: the SDK starts to serve requests while its constructor still runs, and a prompt served
+// then finds no connection.
+func newAgentConnection(a acp.Agent) *acp.AgentSideConnection {
+	in := gatedReader{r: os.Stdin, ready: make(chan struct{})}
+	c := acp.NewAgentSideConnection(a, os.Stdout, in)
+	close(in.ready)
+	return c
+}
+
+type gatedReader struct {
+	r     io.Reader
+	ready chan struct{}
+}
+
+func (g gatedReader) Read(p []byte) (int, error) {
+	<-g.ready
+	return g.r.Read(p)
+}
+
 func runFakeAgent() {
 	log, err := os.OpenFile(os.Getenv("ACP_FAKE_LOG"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		os.Exit(3)
 	}
 	f := &fakeAgent{log: log}
-	c := acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
+	c := newAgentConnection(f)
 	f.connection.Store(c)
 	<-c.Done()
 }
@@ -128,9 +148,8 @@ func (f *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.Prompt
 	send(acp.UpdateAgentMessageText("lo"))
 	send(acp.StartToolCall("call_1", "Edit a.txt", acp.WithStartKind(acp.ToolKindEdit), acp.WithStartStatus(acp.ToolCallStatusPending),
 		acp.WithStartContent([]acp.ToolCallContent{acp.ToolDiffContent("/workspace/a.txt", "new line", "old line")})))
-	title := "Edit a.txt"
 	resp, err := f.conn().RequestPermission(ctx, acp.RequestPermissionRequest{SessionId: p.SessionId,
-		ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: &title},
+		ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: acp.PatchSet("Edit a.txt")},
 		Options: []acp.PermissionOption{
 			{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
 			{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
@@ -157,6 +176,10 @@ func (f *fakeAgent) Authenticate(context.Context, acp.AuthenticateRequest) (acp.
 func (f *fakeAgent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, nil
 }
+func (f *fakeAgent) DeleteSession(context.Context, acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, nil
+}
+
 func (f *fakeAgent) CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	return acp.CloseSessionResponse{}, nil
 }
@@ -179,6 +202,27 @@ type fakeControlPlane struct {
 	mu    sync.Mutex
 	lines []string
 	sent  int
+	// decline: a person declines every request of the agent; declined are the ones answered.
+	decline  bool
+	declined map[string]bool
+}
+
+// declineNext is the reply that declines the next unanswered request; nil: there is none. Called
+// with cp.mu held.
+func (cp *fakeControlPlane) declineNext() []model.Event {
+	for _, l := range cp.lines {
+		var v harness.ACPLine
+		if !cp.decline || json.Unmarshal([]byte(l), &v) != nil || v.Type != harness.ACPRequest || cp.declined[v.Request.ID] {
+			continue
+		}
+		if cp.declined == nil {
+			cp.declined = map[string]bool{}
+		}
+		cp.declined[v.Request.ID] = true
+		b, _ := json.Marshal(acpx.Reply{RequestID: v.Request.ID, Action: acpx.ActionDecline})
+		return []model.Event{{ID: 1, Type: model.EventReply, Data: string(b)}}
+	}
+	return nil
 }
 
 func (cp *fakeControlPlane) turns() int {
@@ -205,8 +249,9 @@ func (cp *fakeControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/input"):
 		cp.mu.Lock()
 		turns, sent := cp.turns(), cp.sent
-		var evs []model.Event
+		evs := cp.declineNext()
 		switch {
+		case evs != nil:
 		case turns >= 1 && sent == 0:
 			evs = []model.Event{{ID: 1, Type: model.EventInput, Data: "second message"}}
 			cp.sent = 1
@@ -498,13 +543,13 @@ func TestACPRealAdapterOpensASession(t *testing.T) {
 
 // loggedInit logs what the agent says about itself in initialize: capabilities, auth methods.
 type loggedInit struct {
-	*acp.ClientSideConnection
+	*acpx.Conn
 	t           *testing.T
 	loadSession bool
 }
 
 func (c *loggedInit) Initialize(ctx context.Context, p acp.InitializeRequest) (acp.InitializeResponse, error) {
-	r, err := c.ClientSideConnection.Initialize(ctx, p)
+	r, err := c.Conn.Initialize(ctx, p)
 	if err == nil {
 		b, _ := json.Marshal(struct {
 			Agent        any `json:"agent"`
@@ -544,10 +589,11 @@ func openRealACP(t *testing.T, isolate []string, agent, home string, env []strin
 			notices = append(notices, l)
 		}
 	}
-	// The runner's own wiring (executeACP): the wire carries the system prompt.
-	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{})
-	cl := &acpClient{emit: emit, systemPrompt: wire.SystemPrompt}
-	conn := &loggedInit{ClientSideConnection: acp.NewClientSideConnection(cl, wire, wire), t: t}
+	// The runner's own wiring (executeACP).
+	cl := &acpClient{emit: emit}
+	dialed := acpx.Dial(cl, stdin, stdout)
+	cl.systemPrompt = dialed.TakesSystemPrompt
+	conn := &loggedInit{Conn: dialed, t: t}
 	s, ok := openACPSession(ctx, conn, cl, run, emit)
 	if !ok || s.id == "" {
 		t.Fatalf("no session: %q\nadapter stderr:\n%s", notices, stderr.String())

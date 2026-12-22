@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -62,6 +64,14 @@ type gatewayRequest struct {
 // homeEnv adds variables that depend on the agent's (test) home, as the image would set them.
 func modelCallThroughGateway(t *testing.T, example, name, bin string, host string, handler http.Handler, homeEnv ...func(home string) map[string]string) ([]string, []gatewayRequest) {
 	t.Helper()
+	lines, seen, _ := conversationThroughGateway(t, example, name, bin, host, handler, false, homeEnv...)
+	return lines, seen
+}
+
+// conversationThroughGateway is modelCallThroughGateway with the run's exit code; with decline the
+// profile's permissions are ask and a person declines every request.
+func conversationThroughGateway(t *testing.T, example, name, bin string, host string, handler http.Handler, decline bool, homeEnv ...func(home string) map[string]string) ([]string, []gatewayRequest, int) {
+	t.Helper()
 	isolate := noNetwork(t)
 	var mu sync.Mutex
 	var seen []gatewayRequest
@@ -109,6 +119,9 @@ func modelCallThroughGateway(t *testing.T, example, name, bin string, host strin
 			t.Setenv(k, v)
 		}
 	}
+	if decline {
+		cp.decline, profile.Harness.Permissions = true, harness.PermissionsAsk
+	}
 	t.Setenv("HARNESS_PERMISSIONS", profile.Harness.Permissions)
 	t.Setenv("HARNESS_AUTH_METHOD", profile.Harness.AuthMethod)
 	t.Setenv("HARNESS_MODE", profile.Harness.Mode)
@@ -145,8 +158,9 @@ func modelCallThroughGateway(t *testing.T, example, name, bin string, host strin
 	defer stop()
 	done := make(chan int, 1)
 	go func() { done <- execute(runCtx, cl, &model.Run{ID: "run_model", Task: "Reply with one word."}) }()
+	exit := -1
 	select {
-	case <-done:
+	case exit = <-done:
 	case <-time.After(100 * time.Second):
 		t.Fatal("the run did not end")
 	}
@@ -155,7 +169,7 @@ func modelCallThroughGateway(t *testing.T, example, name, bin string, host strin
 	cp.mu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
-	return lines, append([]gatewayRequest(nil), seen...)
+	return lines, append([]gatewayRequest(nil), seen...), exit
 }
 
 // anthropicAnswer is a Messages API that always answers text: streamed (SSE) when asked to,
@@ -195,6 +209,51 @@ func anthropicAnswer(text string) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"not_found_error","message":"not here"}}`)
+		}
+	})
+}
+
+// anthropicCommand is a Messages API that asks for one shell command, then answers text.
+func anthropicCommand(command, text string) http.Handler {
+	answer := anthropicAnswer(text)
+	var mu sync.Mutex
+	asked := false
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		_ = json.Unmarshal(body, &req)
+		shell := ""
+		for _, tool := range req.Tools { // a call for a title has no tools
+			if tool.Name == "bash" || tool.Name == "shell" {
+				shell = tool.Name
+			}
+		}
+		mu.Lock()
+		ask := shell != "" && !asked && strings.HasSuffix(r.URL.Path, "/v1/messages")
+		asked = asked || ask
+		mu.Unlock()
+		if !ask {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			answer.ServeHTTP(w, r)
+			return
+		}
+		input, _ := json.Marshal(map[string]string{"command": command, "description": "Run a command"})
+		partial, _ := json.Marshal(string(input))
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, ev := range [][2]string{
+			{"message_start", `"message":{"id":"msg_tool","type":"message","role":"assistant","model":"` + req.Model + `","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1}}`},
+			{"content_block_start", `"index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"` + shell + `","input":{}}`},
+			{"content_block_delta", `"index":0,"delta":{"type":"input_json_delta","partial_json":` + string(partial) + `}`},
+			{"content_block_stop", `"index":0`},
+			{"message_delta", `"delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":3}`},
+			{"message_stop", `"x":0`},
+		} {
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q,%s}\n\n", ev[0], ev[0], ev[1])
 		}
 	})
 }

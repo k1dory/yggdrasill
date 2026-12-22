@@ -142,6 +142,37 @@ func TestACPOpenCodeExampleAnswersThroughTheGateway(t *testing.T) {
 	check(t)
 }
 
+// A person who declines a command ends at most the turn (OpenCode 2 cancels it): the command does
+// not run, and the conversation's next message is answered.
+func TestACPOpenCodeExampleGoesOnAfterADecline(t *testing.T) {
+	bin := os.Getenv("OPENCODE_TEST_BIN")
+	if bin == "" && os.Getenv("ACP_TEST_NETWORK") == "none" {
+		bin, _ = exec.LookPath("opencode")
+	}
+	if bin == "" {
+		t.Skip("set OPENCODE_TEST_BIN to run the OpenCode decline test (it runs by itself in the agent image's check)")
+	}
+	if runOfflineInNetns(t) {
+		return
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	lines, seen, exit := conversationThroughGateway(t, "environment-opencode-acp.yaml", "opencode", bin, "api.anthropic.com",
+		anthropicCommand("touch "+marker, "pong-after-the-refusal"), true)
+	assertAnswered(t, lines, seen, "pong-after-the-refusal", "api.anthropic.com")
+	out, turns := strings.Join(lines, "\n"), 0
+	for _, l := range lines {
+		if harness.IsTurnEnd(l) {
+			turns++
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("the declined command ran:\n%s", out)
+	}
+	if exit != 0 || turns != 2 || !strings.Contains(out, `"outcome":"reject_once","by":"user"`) {
+		t.Errorf("exit %d, %d turns; output:\n%s", exit, turns, out)
+	}
+}
+
 // A repository is code to work on, not configuration: a plugin it carries must not run under the
 // shipped profile (OpenCode 1.19.5 ran it, before any permission request).
 func TestACPOpenCodeExampleRunsNoPluginOfTheRepository(t *testing.T) {
@@ -273,18 +304,18 @@ func TestACPClaudeExampleTakesTheSystemPromptAndMode(t *testing.T) {
 	}
 	// The runner's own wiring: notices and compaction updates asked for, the profile's session
 	// options in _meta (the adapter refuses options it cannot take).
-	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
 	// A person answers (permissions ask): the client offers elicitation, which the adapter takes.
-	cl := &acpClient{emit: emit, wire: wire, systemPrompt: wire.SystemPrompt, permissions: harness.PermissionsAsk}
-	conn := wire.Connect(cl)
+	cl := &acpClient{emit: emit, permissions: harness.PermissionsAsk}
+	conn := acpx.Dial(cl, stdin, stdout)
+	cl.systemPrompt = conn.TakesSystemPrompt
 	meta, _ := json.Marshal(profile.Harness.SessionMeta)
 	t.Setenv("HARNESS_SESSION_META", string(meta))
 	s, ok := openACPSession(ctx, conn, cl, &model.Run{ID: "run_claude"}, emit)
 	switch {
 	case !ok:
 		t.Fatalf("no session: %q\nadapter stderr:\n%s", notices, stderr.String())
-	case !wire.SystemPrompt() || !s.instructions:
-		t.Fatalf("the adapter's system prompt was not used (capability %v)", wire.SystemPrompt())
+	case !conn.TakesSystemPrompt() || !s.instructions:
+		t.Fatalf("the adapter's system prompt was not used (capability %v)", conn.TakesSystemPrompt())
 	case len(notices) != 0:
 		t.Fatalf("notices: %q", notices)
 	}
