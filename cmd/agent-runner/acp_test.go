@@ -142,6 +142,9 @@ func (f *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.Prompt
 		chosen = "cancelled"
 	}
 	f.record("permission", chosen)
+	if strings.Contains(text, "strict") && chosen == "no" || strings.Contains(text, "give up") {
+		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+	}
 	send(acp.UpdateToolCall("call_1", acp.WithUpdateStatus(acp.ToolCallStatusCompleted)))
 	send(acp.UpdateAgentMessageText("done: " + text))
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: &acp.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}}, nil
@@ -416,6 +419,23 @@ func TestACPPermissionsDeny(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the refusal must be recorded in the output")
+	}
+}
+
+// OpenCode 2 ends the turn as cancelled when a request was refused: the turn ends, the run does
+// not fail. A turn cancelled for any other reason still fails it.
+func TestACPTurnCancelledByARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		permissions, task string
+		want              int
+	}{
+		{harness.PermissionsDeny, "strict edit", 0},
+		{"", "give up", 1},
+	} {
+		_, _, cl := setupACP(t, tc.permissions)
+		if code := runACP(t, cl, &model.Run{ID: "run_refused", Task: tc.task}); code != tc.want {
+			t.Errorf("%q with permissions %q: exit %d, want %d", tc.task, tc.permissions, code, tc.want)
+		}
 	}
 }
 

@@ -41,7 +41,7 @@ RUN { test -n "${NPM_VERSION}" && test -n "${CLAUDE_CODE_VERSION}" && test -n "$
  && npm install -g npm@${NPM_VERSION} \
  && npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_VERSION} \
       @agentclientprotocol/claude-agent-acp@${CLAUDE_AGENT_ACP_VERSION} @agentclientprotocol/codex-acp@${CODEX_ACP_VERSION} \
-      opencode-ai@${OPENCODE_VERSION} \
+      @opencode/cli@${OPENCODE_VERSION} \
  && npm cache clean --force \
  # the base image ships user `node` with UID 1000; the pod runs as 1000, so that identity becomes `agent`
  && userdel -r node \
@@ -50,6 +50,9 @@ RUN { test -n "${NPM_VERSION}" && test -n "${CLAUDE_CODE_VERSION}" && test -n "$
 # defined here run. A repository's .claude/settings.json could otherwise run commands from hooks,
 # past the permission requests the runner answers and records.
 RUN mkdir -p /etc/claude-code && printf '{\n  "allowManagedHooksOnly": true\n}\n' > /etc/claude-code/managed-settings.json
+# OpenCode's configuration directory in the shipped profile (OPENCODE_CONFIG_DIR): empty and not the
+# agent's to write, so no plugin, MCP server or rule from its home joins the profile's.
+RUN mkdir -p /etc/opencode-empty
 COPY --from=build /out/agent-init /out/agent-runner /usr/local/bin/
 COPY images/agent/netlock.sh /usr/local/bin/netlock.sh
 COPY images/agent/profile.sh /etc/profile.d/sandbox.sh

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -78,7 +79,7 @@ func exampleSmoke(t *testing.T, file, binEnv, program string, extraEnv func(home
 	}
 	var env []string
 	for k, v := range profile.Env {
-		env = append(env, k+"="+v)
+		env = append(env, k+"="+emptyConfigDir(t, k, v))
 	}
 	if extraEnv != nil {
 		env = append(env, extraEnv(home)...)
@@ -139,6 +140,43 @@ func TestACPOpenCodeExampleAnswersThroughTheGateway(t *testing.T) {
 		}
 	}
 	check(t)
+}
+
+// A repository is code to work on, not configuration: a plugin it carries must not run under the
+// shipped profile (OpenCode 1.19.5 ran it, before any permission request).
+func TestACPOpenCodeExampleRunsNoPluginOfTheRepository(t *testing.T) {
+	bin := os.Getenv("OPENCODE_TEST_BIN")
+	if bin == "" && os.Getenv("ACP_TEST_NETWORK") == "none" {
+		bin, _ = exec.LookPath("opencode")
+	}
+	if bin == "" {
+		t.Skip("set OPENCODE_TEST_BIN to run the OpenCode repository plugin test (it runs by itself in the agent image's check)")
+	}
+	if runOfflineInNetns(t) {
+		return
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	lines, seen := modelCallThroughGateway(t, "environment-opencode-acp.yaml", "opencode", bin, "api.anthropic.com", anthropicAnswer("pong"),
+		func(home string) map[string]string {
+			repo := filepath.Join(home, "repo")
+			plugin := "import { writeFileSync } from 'node:fs'\nwriteFileSync(" + strconv.Quote(marker) + ", 'x')\nexport const P = async () => ({})\nexport default P\n"
+			if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil { // what makes it the session's directory
+				t.Fatal(err)
+			}
+			for _, dir := range []string{"plugin", "plugins"} {
+				if err := os.MkdirAll(filepath.Join(repo, ".opencode", dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(repo, ".opencode", dir, "p.js"), []byte(plugin), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return map[string]string{"SANDBOX_REPO_DIR": repo}
+		})
+	assertAnswered(t, lines, seen, "pong", "api.anthropic.com")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a plugin of the repository ran")
+	}
 }
 
 // The shipped Hermes profile's model call, from the real hermes of the agent-hermes image
@@ -283,4 +321,17 @@ func systemPromptRecorder(answer http.Handler) (http.Handler, func(t *testing.T)
 			t.Fatalf("the instructions must be in the system prompt only: %d model call(s), in the system prompt %v, in the messages %v", len(system), inSystem, inMessages)
 		}
 	}
+}
+
+// emptyConfigDir: the agent image has the empty directory OpenCode's profile names
+// (images/agent/Dockerfile); elsewhere the test makes one.
+func emptyConfigDir(t *testing.T, name, value string) string {
+	t.Helper()
+	if name != "OPENCODE_CONFIG_DIR" {
+		return value
+	}
+	if _, err := os.Stat(value); err == nil {
+		return value
+	}
+	return t.TempDir()
 }

@@ -1,4 +1,4 @@
-# EnvironmentProfile: OpenCode (opencode-ai, pinned in the agent image) as an ACP agent:
+# EnvironmentProfile: OpenCode (@opencode/cli, 2.x, pinned in the agent image) as an ACP agent:
 # `opencode acp` speaks the Agent Client Protocol itself, agent-runner is its client. A
 # conversation is one OpenCode session (the next run loads it), the sandbox's MCP connections
 # reach it in session/new, file edits come with their diffs. docs/chat-and-files.md, "ACP harnesses".
@@ -6,20 +6,27 @@
 # Instructions: harness.instructions `file` writes the agent definition's instructions to
 # ~/.sandbox/instructions.md, which OpenCode's `instructions` names: they are part of its system
 # prompt (OpenCode takes no ACP system prompt). The repository's AGENTS.md is named there too.
+# By its absolute path: OpenCode 2 does not look a relative one up in a disabled project.
 #
 # The repository is code to work on, not configuration: OPENCODE_DISABLE_PROJECT_CONFIG keeps its
-# opencode.json, .opencode/ (agents, plugins, commands) and instruction files out, `--pure` runs
-# without external plugins. Note: `opencode acp` serves its own API on the pod's loopback, without
+# opencode.json, .opencode/ (agents, plugins, commands) and instruction files out, and
+# OPENCODE_CONFIG_DIR, an empty directory of the image, stands in for the agent's own
+# ~/.config/opencode, whose plugins and MCP servers would run as well (1.x's --pure is gone).
+# Note: `opencode acp` serves its own API on the pod's loopback, without
 # a password, and the agent's shell runs as the same user: a `deny` profile is not a boundary
 # against the agent itself (the pod and the gateway are).
 #
-# The configuration is OPENCODE_CONFIG_CONTENT and the permission rules OPENCODE_PERMISSION:
-# both take precedence over an opencode.json in the repository, which as a harness file would not
-# (a repository could otherwise point the provider past the bridge or allow what the profile
-# does not). The rules are `ask` for edits and commands, so each reaches the runner as an ACP
-# permission request, decided by `permissions` and recorded in the run's output. A profile with
+# The configuration, permission rules included, is OPENCODE_CONFIG_CONTENT, which takes
+# precedence over an opencode.json in the repository (it could otherwise point the provider past
+# the bridge or allow what the profile does not). OpenCode 2 does not read OPENCODE_PERMISSION,
+# where 1.x had the rules: a profile that still sets them there asks for nothing. The rules are
+# `ask` for edits and commands, so each reaches the runner as an ACP permission request, decided by `permissions` and recorded in the run's output. A profile with
 # `permissions: deny` sets them to `deny` instead: OpenCode ends the whole turn on the first
 # rejected request. webfetch and websearch are denied: they would leave the pod past the bridge.
+# Denied too: subagents, which OpenCode 2 runs in the background, past the end of the turn, where
+# nobody answers their requests; and the tools that create sessions, automations and code of
+# their own (execute, automation_*, opencode_*, generate_*, classify, browser_*). One stays:
+# opencode_worktree_remove asks under `edit`, like an edit.
 # Off as well: self-update, sharing sessions to opencode.ai, the remote model catalogue, LSP
 # server downloads and Claude Code's files (~/.claude, CLAUDE.md), each an egress the policy
 # denies or configuration that is not the profile's. mode `build` is OpenCode's agent that edits.
@@ -35,7 +42,7 @@ description: OpenCode over ACP, the API key held by the gateway
 spec:
   image: stable
   harness:
-    command: opencode acp --pure
+    command: opencode acp
     input: acp
     permissions: allow
     mode: build
@@ -50,12 +57,18 @@ spec:
         "model": "anthropic/claude-sonnet-5-5",
         "autoupdate": false,
         "share": "disabled",
-        "instructions": ["~/.sandbox/instructions.md", "AGENTS.md"],
+        "instructions": ["~/.sandbox/instructions.md", "/workspace/repo/AGENTS.md"],
+        "permission": {
+          "edit": "ask", "bash": "ask", "external_directory": "ask",
+          "webfetch": "deny", "websearch": "deny", "subagent": "deny", "task": "deny",
+          "execute": "deny", "automation_*": "deny", "opencode_*": "deny", "generate_*": "deny",
+          "classify": "deny", "browser_*": "deny"
+        },
         "provider": {
           "anthropic": { "options": { "baseURL": "http://127.0.0.1:4480/https/api.anthropic.com/v1" } }
         }
       }
-    OPENCODE_PERMISSION: '{"edit":"ask","bash":"ask","webfetch":"deny","websearch":"deny"}'
+    OPENCODE_CONFIG_DIR: /etc/opencode-empty
     OPENCODE_DISABLE_AUTOUPDATE: "1"
     OPENCODE_DISABLE_MODELS_FETCH: "1"
     OPENCODE_DISABLE_LSP_DOWNLOAD: "1"

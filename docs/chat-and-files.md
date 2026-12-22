@@ -301,17 +301,23 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
 - **OpenCode** (`command: opencode acp`, `examples/catalog/environment-opencode-acp.yaml`) is an
   ACP agent itself: it loads sessions (a conversation continues across runs), takes the MCP
   connections over HTTP and needs no `auth_method` with a provider key in its environment. Its
-  configuration is `OPENCODE_CONFIG_CONTENT` and its permission rules `OPENCODE_PERMISSION`, which
-  take precedence over an `opencode.json` in the repository (a harness file would not: a
-  repository could point the provider past the bridge or lift the rules). With the rules at
-  `ask`, every edit and shell command reaches `permissions` and the run's output; a `deny` profile
-  sets them to `deny`, since OpenCode ends the whole turn on the first rejected request.
-  `webfetch` and `websearch` are denied, and `autoupdate` off, `share` disabled,
+  configuration, permission rules included, is `OPENCODE_CONFIG_CONTENT`, which takes precedence
+  over an `opencode.json` in the repository (a harness file would not: a repository could point
+  the provider past the bridge or lift the rules). OpenCode 2 no longer reads
+  `OPENCODE_PERMISSION`: a profile written for 1.x must move its rules there. With the rules at
+  `ask`, every edit and shell command reaches `permissions` and the run's output. A rejected
+  request ends the turn, not the conversation. One of OpenCode's own tools stays in spite of the
+  `opencode_*` rule: `opencode_worktree_remove` asks under `edit`, so it is offered, asked for and
+  recorded like an edit (no setting of 2.6.7 we tried hides it). `webfetch`, `websearch`,
+  subagents and the tools that act outside the workspace are denied, and `autoupdate` off, `share` disabled,
   `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_LSP_DOWNLOAD` and
   `OPENCODE_DISABLE_CLAUDE_CODE` keep it from egress and configuration a pod has no use for.
   The repository is code to work on, not configuration: `OPENCODE_DISABLE_PROJECT_CONFIG` keeps
   its `opencode.json`, `.opencode/` (agents, plugins, commands) and instruction files out (its
-  `AGENTS.md` is named in `instructions` again, as text), `--pure` runs without external plugins.
+  `AGENTS.md` is named in `instructions` again, as text), and `OPENCODE_CONFIG_DIR` names an empty
+  directory of the image instead of the agent's home. This holds from 2.6.0 on; **1.19.5 runs a
+  plugin from the repository's `.opencode/plugins` without asking, `--pure` or not**. OpenCode 2
+  has no `--pure`.
   **Limit:** `opencode acp` serves its own HTTP API on the pod's loopback without a password
   (`OPENCODE_SERVER_PASSWORD` unset), and the agent's shell runs as the same user with the same
   environment, so a password would not keep it out either: the agent can answer its own
