@@ -182,6 +182,27 @@ type fakeControlPlane struct {
 	mu    sync.Mutex
 	lines []string
 	sent  int
+	// decline: a person declines every request of the agent; declined are the ones answered.
+	decline  bool
+	declined map[string]bool
+}
+
+// declineNext is the reply that declines the next unanswered request; nil: there is none. Called
+// with cp.mu held.
+func (cp *fakeControlPlane) declineNext() []model.Event {
+	for _, l := range cp.lines {
+		var v harness.ACPLine
+		if !cp.decline || json.Unmarshal([]byte(l), &v) != nil || v.Type != harness.ACPRequest || cp.declined[v.Request.ID] {
+			continue
+		}
+		if cp.declined == nil {
+			cp.declined = map[string]bool{}
+		}
+		cp.declined[v.Request.ID] = true
+		b, _ := json.Marshal(acpx.Reply{RequestID: v.Request.ID, Action: acpx.ActionDecline})
+		return []model.Event{{ID: 1, Type: model.EventReply, Data: string(b)}}
+	}
+	return nil
 }
 
 func (cp *fakeControlPlane) turns() int {
@@ -208,8 +229,9 @@ func (cp *fakeControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/input"):
 		cp.mu.Lock()
 		turns, sent := cp.turns(), cp.sent
-		var evs []model.Event
+		evs := cp.declineNext()
 		switch {
+		case evs != nil:
 		case turns >= 1 && sent == 0:
 			evs = []model.Event{{ID: 1, Type: model.EventInput, Data: "second message"}}
 			cp.sent = 1

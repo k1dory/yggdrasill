@@ -142,6 +142,37 @@ func TestACPOpenCodeExampleAnswersThroughTheGateway(t *testing.T) {
 	check(t)
 }
 
+// A person who declines a command ends at most the turn (OpenCode 2 cancels it): the command does
+// not run, and the conversation's next message is answered.
+func TestACPOpenCodeExampleGoesOnAfterADecline(t *testing.T) {
+	bin := os.Getenv("OPENCODE_TEST_BIN")
+	if bin == "" && os.Getenv("ACP_TEST_NETWORK") == "none" {
+		bin, _ = exec.LookPath("opencode")
+	}
+	if bin == "" {
+		t.Skip("set OPENCODE_TEST_BIN to run the OpenCode decline test (it runs by itself in the agent image's check)")
+	}
+	if runOfflineInNetns(t) {
+		return
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	lines, seen, exit := conversationThroughGateway(t, "environment-opencode-acp.yaml", "opencode", bin, "api.anthropic.com",
+		anthropicCommand("touch "+marker, "pong-after-the-refusal"), true)
+	assertAnswered(t, lines, seen, "pong-after-the-refusal", "api.anthropic.com")
+	out, turns := strings.Join(lines, "\n"), 0
+	for _, l := range lines {
+		if harness.IsTurnEnd(l) {
+			turns++
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("the declined command ran:\n%s", out)
+	}
+	if exit != 0 || turns != 2 || !strings.Contains(out, `"outcome":"reject_once","by":"user"`) {
+		t.Errorf("exit %d, %d turns; output:\n%s", exit, turns, out)
+	}
+}
+
 // A repository is code to work on, not configuration: a plugin it carries must not run under the
 // shipped profile (OpenCode 1.19.5 ran it, before any permission request).
 func TestACPOpenCodeExampleRunsNoPluginOfTheRepository(t *testing.T) {
