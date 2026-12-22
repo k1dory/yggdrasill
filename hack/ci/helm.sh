@@ -38,6 +38,14 @@ for want in 'kind: ServiceMonitor' 'release: kps' '- port: metrics' 'interval: 3
 hasnt 'kind: ServiceMonitor' "$(render --set metrics.enabled=false --set metrics.serviceMonitor.enabled=true --api-versions monitoring.coreos.com/v1)" "ServiceMonitor with metrics off"
 tr=$(render --set tracing.enabled=true --set tracing.endpoint=http://tempo:4318 --set tracing.protocol=grpc --set tracing.samplerRatio=0.2)
 for want in '    tracing:' 'enabled: true' 'endpoint: "http://tempo:4318"' 'protocol: "grpc"' 'sampler_ratio: 0.2'; do has "$want" "$tr" "tracing on"; done
+# Docker in agent pods: off, nothing of it exists; on, the node part, the guard and sandboxd's
+# settings are there; without the cluster network it must fail.
+for unwanted in 'kind: ValidatingAdmissionPolicy' 'kind: DaemonSet' 'seccomp_profile'; do hasnt "$unwanted" "$on" "docker off (default)"; done
+dk=$(render --set agent.docker.enabled=true --set network.type=cluster --set "network.cluster.gatewayNodeCIDRs={10.0.0.1/32}" --set "network.cluster.gatewaySourceCIDRs={10.0.0.1/32}" --set agent.docker.image.repository=r/agent-docker --set agent.docker.image.tag=v1)
+for want in 'kind: ValidatingAdmissionPolicyBinding' 'validationActions: ["Deny"]' 'failurePolicy: Fail' 'kind: DaemonSet' "c.image == 'r/agent-docker:v1'" 'seccomp_profile'; do
+  has "$want" "$dk" "docker on"
+done
+! render --set agent.docker.enabled=true --set network.type=vlan >/dev/null 2>&1 || ci_die "helm: agent.docker outside the cluster network must fail"
 ! render --set metrics.port=8080 >/dev/null 2>&1 || ci_die "helm: metrics.port on the API port must fail"
 git diff --exit-code deploy/k8s || ci_die "helm: the rendered manifests under deploy/k8s are out of date: run make manifests and commit the result"
 ci_ok helm

@@ -17,6 +17,21 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/agent-init ./cmd/agent-init \
  && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/agent-runner ./cmd/agent-runner
 
+# The docker CLI, Compose and buildx, the real ones; the engine they talk to is the pod's sidecar
+# (images/agent-docker), named by DOCKER_HOST. Docker's archives are named by machine, not by GOARCH.
+FROM alpine:3.22 AS docker-cli
+ARG TARGETARCH
+ARG AGENT_DOCKER_CLI_VERSION
+ARG COMPOSE_VERSION
+ARG BUILDX_VERSION
+RUN set -eu; apk add --no-cache curl; \
+    case "$TARGETARCH" in amd64) m=x86_64 ;; arm64) m=aarch64 ;; *) echo "no docker CLI for $TARGETARCH" >&2; exit 1 ;; esac; \
+    get() { curl -fsSL --retry 3 "$@"; }; p=/out/usr/local/lib/docker/cli-plugins; mkdir -p "$p"; \
+    get "https://download.docker.com/linux/static/stable/$m/docker-$AGENT_DOCKER_CLI_VERSION.tgz" | tar -xz -C /out/usr/local/lib/docker --strip-components=1 docker/docker; \
+    get -o "$p/docker-compose" "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-$m"; \
+    get -o "$p/docker-buildx" "https://github.com/docker/buildx/releases/download/$BUILDX_VERSION/buildx-$BUILDX_VERSION.linux-$TARGETARCH"; \
+    chmod 0755 "$p"/*
+
 FROM ${HERMES_IMAGE}
 ARG HERMES_IMAGE
 ARG HERMES_VERSION
@@ -33,6 +48,9 @@ RUN { test -n "${HERMES_VERSION}" || { echo "build arg HERMES_VERSION is require
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 -s /bin/bash agent
 COPY --from=build /out/agent-init /out/agent-runner /usr/local/bin/
+COPY --from=docker-cli /out/ /
+COPY --chmod=0755 images/agent/docker.sh /usr/local/bin/docker
+RUN ln -s /docker/docker.sock /run/docker.sock
 COPY images/agent/netlock.sh /usr/local/bin/netlock.sh
 COPY images/agent/profile.sh /etc/profile.d/sandbox.sh
 ENV GATEWAY_CA_FILE=/etc/sandbox/gateway-ca/gateway-ca.crt

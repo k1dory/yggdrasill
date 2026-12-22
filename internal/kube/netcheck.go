@@ -117,6 +117,9 @@ func (r *Runtime) CheckNetworkPolicy(ctx context.Context) error {
 			}},
 		},
 	}
+	if c.Docker != nil {
+		pod.Spec.HostUsers = ptr.To(false) // as the agents' pods, which the admission policy requires
+	}
 	if c.RuntimeClassName != "" {
 		pod.Spec.RuntimeClassName = ptr.To(c.RuntimeClassName)
 	}

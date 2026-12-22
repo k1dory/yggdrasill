@@ -99,9 +99,12 @@ func TestPublishSignsEveryDigestUnderTheCommitTag(t *testing.T) {
 		if strings.Contains(line, "/agent-hermes:") && (!strings.Contains(line, "HERMES_IMAGE=") || !strings.Contains(line, "HERMES_VERSION=")) {
 			t.Errorf("agent-hermes built without its pinned base: %s", line)
 		}
+		if strings.Contains(line, "/agent-docker:") && (!strings.Contains(line, "PODMAN_IMAGE=") || !strings.Contains(line, "BUILDKIT_IMAGE=")) {
+			t.Errorf("agent-docker built without its pinned engines: %s", line)
+		}
 	}
-	if builds != 4 {
-		t.Errorf("%d builds, want 4 (sandboxd, sandboxctl, agent, agent-hermes)", builds)
+	if builds != 5 {
+		t.Errorf("%d builds, want 5 (sandboxd, sandboxctl, agent, agent-hermes, agent-docker)", builds)
 	}
 	var m struct {
 		Commit  string            `json:"commit"`
@@ -119,7 +122,7 @@ func TestPublishSignsEveryDigestUnderTheCommitTag(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Commit != head || m.Tag != tag || !m.Signed || m.Harness["claude-code"] == "" || m.Harness["codex"] == "" || m.Harness["hermes"] == "" || len(m.Images) != 4 {
+	if m.Commit != head || m.Tag != tag || !m.Signed || m.Harness["claude-code"] == "" || m.Harness["codex"] == "" || m.Harness["hermes"] == "" || len(m.Images) != 5 {
 		t.Fatalf("manifest: %s", b)
 	}
 	signs, _ := os.ReadFile(cosignLog)

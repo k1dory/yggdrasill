@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"agent-sandbox/internal/credentials"
 	"agent-sandbox/internal/httpapi"
@@ -166,6 +167,20 @@ type Config struct {
 		// GatewayCAConfigMap (default agent-sandbox-gateway-ca): sandboxd publishes the gateway root
 		// here; pods mount it so the init container trusts the registrar. "" disables.
 		GatewayCAConfigMap *string `yaml:"gateway_ca_configmap"`
+		// Docker (image set): every agent pod gets a container engine for the docker CLI, Compose
+		// and buildx (internal/kube/docker.go). Needs the cluster network (no pod_firewall),
+		// Kubernetes 1.33+ nodes with user namespaces, the seccomp profile on the nodes and a
+		// device plugin for /dev/net/tun; the chart's agent.docker sets all of it up.
+		Docker struct {
+			Image          string `yaml:"image"`
+			SeccompProfile string `yaml:"seccomp_profile"`
+			TUNResource    string `yaml:"tun_resource"`
+			Storage        string `yaml:"storage"`
+			CPURequest     string `yaml:"cpu_request"`
+			CPULimit       string `yaml:"cpu_limit"`
+			MemoryRequest  string `yaml:"memory_request"`
+			MemoryLimit    string `yaml:"memory_limit"`
+		} `yaml:"docker"`
 	} `yaml:"kube"`
 	BootstrapTokensFile string `yaml:"bootstrap_tokens_file"` // fake runtime: static token → pod table
 	Sandbox             struct {
@@ -293,6 +308,22 @@ func Load(path string) (*Config, error) {
 	if c.Kube.PodFirewall == nil {
 		t := true
 		c.Kube.PodFirewall = &t
+	}
+	if d := c.Kube.Docker; d.Image != "" {
+		if d.SeccompProfile == "" || d.TUNResource == "" {
+			return nil, fmt.Errorf("%s: kube.docker needs seccomp_profile and tun_resource", path)
+		}
+		if *c.Kube.PodFirewall || c.Kube.NetworkAttachment != "" {
+			return nil, fmt.Errorf("%s: kube.docker needs the cluster network: network_attachment empty and pod_firewall false", path)
+		}
+		for name, v := range map[string]string{"storage": d.Storage, "cpu_request": d.CPURequest, "cpu_limit": d.CPULimit, "memory_request": d.MemoryRequest, "memory_limit": d.MemoryLimit} {
+			if v == "" {
+				continue
+			}
+			if _, err := resource.ParseQuantity(v); err != nil {
+				return nil, fmt.Errorf("%s: kube.docker.%s: %w", path, name, err)
+			}
+		}
 	}
 	if c.Kube.GatewayCAConfigMap == nil {
 		n := "agent-sandbox-gateway-ca"

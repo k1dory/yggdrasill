@@ -119,6 +119,19 @@ data:
       {{- /* cluster: NetworkPolicy on the node isolates the pod; no NET_ADMIN init container */}}
       pod_firewall: {{ and .Values.agent.podFirewall (ne .Values.network.type "cluster") }}
       gateway_ca_configmap: {{ .Values.agent.gatewayCaConfigMap | quote }}
+      {{- with .Values.agent.docker }}
+      {{- if .enabled }}
+      docker:
+        image: {{ include "agent-sandbox.dockerImage" $ | quote }}
+        seccomp_profile: {{ include "agent-sandbox.dockerSeccomp" $ | quote }}
+        tun_resource: agent-sandbox.io/tun
+        storage: {{ .storage | quote }}
+        cpu_request: {{ .resources.cpuRequest | quote }}
+        cpu_limit: {{ .resources.cpuLimit | quote }}
+        memory_request: {{ .resources.memoryRequest | quote }}
+        memory_limit: {{ .resources.memoryLimit | quote }}
+      {{- end }}
+      {{- end }}
       env:
         {{- range $k, $v := .Values.agent.env }}
         {{ $k }}: {{ $v | quote }}

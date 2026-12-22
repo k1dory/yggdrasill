@@ -150,6 +150,33 @@ agent:
   #  canary: registry.example.com/agent-sandbox/agent:1.5.0-rc1
   defaultVersion: ""
 
+  # Docker for the agent: the real docker CLI, Compose and buildx in the agent image, and behind
+  # them an engine without privileges (Podman and BuildKit) in a sidecar of the agent's pod. A
+  # project's Dockerfile and compose.yaml run as written; what its containers fetch goes through
+  # the gateway under the sandbox's policy, so allow the registries it needs there. Needs
+  # network.type cluster, Kubernetes 1.33+ and containerd 2 (user namespaces), Linux 6.3+. The
+  # chart then also installs a DaemonSet (the seccomp profile and /dev/net/tun) and an admission
+  # policy that holds sandboxd's pods to the allowed shape.
+  docker:
+    enabled: false
+    image:
+      repository: registry.example.com/agent-sandbox/agent-docker
+      tag: latest
+    # Images, layers and build cache on the node's disk. They go with the pod (sleep, rollout);
+    # a pod that exceeds the size is evicted.
+    storage: 20Gi
+    # The engine and every container the agent starts, apart from the agent's own resources.
+    resources:
+      cpuRequest: 100m
+      cpuLimit: "2"
+      memoryRequest: 256Mi
+      memoryLimit: 4Gi
+    node:
+      kubeletDir: /var/lib/kubelet
+      podsPerNode: 110
+      devicePluginImage: squat/generic-device-plugin:0.3.0@sha256:6c3365006b4319e95ee76fd3bf0fab3230262843d4b6643575533b407756c598
+      tolerations: []
+
 # How agent pods are isolated (network.type):
 #   vlan     Multus NetworkAttachmentDefinition is the pod's ONLY network: macvlan in private mode,
 #            whereabouts IPAM, gateway.ip is the gateway's address in that VLAN. Needs a VLAN on the
