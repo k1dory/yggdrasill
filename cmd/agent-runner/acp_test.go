@@ -85,13 +85,33 @@ func (f *fakeAgent) record(kind string, v any) {
 	_, _ = f.log.Write(append(b, '\n'))
 }
 
+// newAgentConnection is an agent's connection on stdin and stdout. It reads nothing before it is
+// whole: the SDK starts to serve requests while its constructor still runs, and a prompt served
+// then finds no connection.
+func newAgentConnection(a acp.Agent) *acp.AgentSideConnection {
+	in := gatedReader{r: os.Stdin, ready: make(chan struct{})}
+	c := acp.NewAgentSideConnection(a, os.Stdout, in)
+	close(in.ready)
+	return c
+}
+
+type gatedReader struct {
+	r     io.Reader
+	ready chan struct{}
+}
+
+func (g gatedReader) Read(p []byte) (int, error) {
+	<-g.ready
+	return g.r.Read(p)
+}
+
 func runFakeAgent() {
 	log, err := os.OpenFile(os.Getenv("ACP_FAKE_LOG"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		os.Exit(3)
 	}
 	f := &fakeAgent{log: log}
-	c := acp.NewAgentSideConnection(f, os.Stdout, os.Stdin)
+	c := newAgentConnection(f)
 	f.connection.Store(c)
 	<-c.Done()
 }
