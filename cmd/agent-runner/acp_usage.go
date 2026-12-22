@@ -81,15 +81,10 @@ func (a *acpUsage) turn(reported *acp.Usage) (string, bool) {
 		if a.cumulative {
 			u = a.since(u)
 		}
-		rec.InputTokens, rec.OutputTokens = int64(u.InputTokens), int64(u.OutputTokens)
-		if u.CachedReadTokens != nil {
-			rec.CacheRead = int64(*u.CachedReadTokens)
-		}
-		if u.CachedWriteTokens != nil {
-			rec.CacheWrite = int64(*u.CachedWriteTokens)
-		}
-		if t := intOf(u.ThoughtTokens); t > 0 && u.TotalTokens >= u.InputTokens+u.OutputTokens+t {
-			rec.OutputTokens += int64(t)
+		rec.InputTokens, rec.OutputTokens = u.InputTokens, u.OutputTokens
+		rec.CacheRead, rec.CacheWrite = tokens(u.CachedReadTokens), tokens(u.CachedWriteTokens)
+		if t := tokens(u.ThoughtTokens); t > 0 && u.TotalTokens >= u.InputTokens+u.OutputTokens+t {
+			rec.OutputTokens += t
 		}
 		got = true
 	}
@@ -141,28 +136,28 @@ func (a *acpUsage) since(u acp.Usage) acp.Usage {
 	p := a.prev
 	a.prev = u
 	if u.InputTokens < p.InputTokens || u.OutputTokens < p.OutputTokens || u.TotalTokens < p.TotalTokens ||
-		intOf(u.CachedReadTokens) < intOf(p.CachedReadTokens) || intOf(u.CachedWriteTokens) < intOf(p.CachedWriteTokens) ||
-		intOf(u.ThoughtTokens) < intOf(p.ThoughtTokens) {
+		tokens(u.CachedReadTokens) < tokens(p.CachedReadTokens) || tokens(u.CachedWriteTokens) < tokens(p.CachedWriteTokens) ||
+		tokens(u.ThoughtTokens) < tokens(p.ThoughtTokens) {
 		return u
 	}
 	d := acp.Usage{InputTokens: u.InputTokens - p.InputTokens, OutputTokens: u.OutputTokens - p.OutputTokens,
 		TotalTokens: u.TotalTokens - p.TotalTokens}
 	if u.CachedReadTokens != nil {
-		v := *u.CachedReadTokens - intOf(p.CachedReadTokens)
+		v := *u.CachedReadTokens - tokens(p.CachedReadTokens)
 		d.CachedReadTokens = &v
 	}
 	if u.CachedWriteTokens != nil {
-		v := *u.CachedWriteTokens - intOf(p.CachedWriteTokens)
+		v := *u.CachedWriteTokens - tokens(p.CachedWriteTokens)
 		d.CachedWriteTokens = &v
 	}
 	if u.ThoughtTokens != nil {
-		v := *u.ThoughtTokens - intOf(p.ThoughtTokens)
+		v := *u.ThoughtTokens - tokens(p.ThoughtTokens)
 		d.ThoughtTokens = &v
 	}
 	return d
 }
 
-func intOf(p *int) int {
+func tokens(p *int64) int64 {
 	if p == nil {
 		return 0
 	}

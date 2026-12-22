@@ -68,11 +68,11 @@ func configureACPSession(call func() (context.Context, context.CancelFunc), conn
 
 // profileSessionMeta is harness.session_meta (HARNESS_SESSION_META, a JSON object): metadata
 // every session request carries, e.g. claude-agent-acp's claudeCode.options.
-func profileSessionMeta(raw string) (map[string]any, error) {
+func profileSessionMeta(raw string) (acp.Meta, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
-	var meta map[string]any
+	var meta acp.Meta
 	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
 		return nil, fmt.Errorf("HARNESS_SESSION_META: %w", err)
 	}

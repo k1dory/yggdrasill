@@ -101,18 +101,16 @@ func codexExampleSession(t *testing.T, adapter, file string) {
 			t.Logf("adapter stderr:\n%s", stderr.String())
 		}
 	}()
-	// The runner's wiring: the wire carries the system prompt.
-	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{})
-	conn := acp.NewClientSideConnection(&acpClient{emit: func(string) {}}, wire, wire)
+	conn := acpx.Dial(&acpClient{emit: func(string) {}}, stdin, stdout)
 	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	// codex-acp declares the client system prompt: the instructions go as Codex's
 	// developer_instructions, and a malformed field would refuse the session.
-	if !wire.SystemPrompt() {
+	if !conn.TakesSystemPrompt() {
 		t.Fatal("codex-acp does not declare sessionCapabilities.systemPrompt")
 	}
-	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: home, McpServers: []acp.McpServer{}, Meta: acpx.SessionMeta(nil, "Answer in one word.")})
+	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: home, McpServers: []acp.McpServer{}, SystemPrompt: acpx.SystemPrompt("Answer in one word.")})
 	if err != nil {
 		t.Fatalf("the shipped Codex ACP profile cannot create a session in a clean HOME: %v", err)
 	}

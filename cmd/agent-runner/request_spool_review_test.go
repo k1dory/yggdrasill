@@ -18,8 +18,7 @@ import (
 
 // permissionRequest is a permission the agent asks for (allow or reject).
 func permissionRequest() acp.RequestPermissionRequest {
-	title := "Edit a.txt"
-	return acp.RequestPermissionRequest{SessionId: "s", ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: &title},
+	return acp.RequestPermissionRequest{SessionId: "s", ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: acp.PatchSet("Edit a.txt")},
 		Options: []acp.PermissionOption{
 			{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
 			{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},

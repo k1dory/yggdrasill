@@ -108,19 +108,16 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 	}()
 	emit := spool.emit
 
-	// The agent's notices and compaction updates are asked for by the wire (the SDK cannot) and
-	// told apart from the SDK's own updates in their place in the stream (Classify): the client
-	// has the wire before the connection delivers anything.
-	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
 	cl := &acpClient{emit: emit, permissions: os.Getenv("HARNESS_PERMISSIONS"), instructionsDelivered: delivered,
-		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), wire: wire, systemPrompt: wire.SystemPrompt,
-		pending: acpx.NewPending(), askTimeout: askTimeout(os.Getenv("HARNESS_ASK_TIMEOUT")),
+		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"),
+		pending:  acpx.NewPending(), askTimeout: askTimeout(os.Getenv("HARNESS_ASK_TIMEOUT")),
 		resumePrompt: envValue(env, "SANDBOX_RESUME_PROMPT"), emitRequest: spool.emitKept,
 		abort: func() {
 			_ = signalGroup(cmd, syscall.SIGKILL)
 			_ = stdin.Close()
 		}}
-	conn := wire.Connect(cl)
+	conn := acpx.Dial(cl, stdin, stdout)
+	cl.systemPrompt = conn.TakesSystemPrompt // read once the agent answered initialize
 	exit := driveACP(runCtx, conn, cl, run, emit, chat, func(inputs inputSink) {
 		go forwardInput(runCtx, c, run.ID, inputs, cancel, chat)
 		w.stop() // forwardInput reads the input from its start: a cancel since is its
@@ -300,7 +297,7 @@ type acpConn interface {
 
 // acpSteerer sends a message into the turn in progress (acpx.Conn.Steer).
 type acpSteerer interface {
-	Steer(ctx context.Context, sessionID acp.SessionId, text string) (acpx.SteerOutcome, error)
+	Steer(ctx context.Context, sessionID acp.SessionId, text string, more ...acp.ContentBlock) (acpx.SteerOutcome, error)
 }
 
 // acpCloser ends a session on the agent's side (session/close).
@@ -381,7 +378,7 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 			d = max(d, cl.askTimeout)
 		}
 		actx, done := call(d)
-		_, err := auth.Authenticate(actx, acp.AuthenticateRequest{MethodId: method})
+		_, err := auth.Authenticate(actx, acp.AuthenticateRequest{MethodId: acp.AuthMethodId(method)})
 		done()
 		if err != nil {
 			failed("authenticate "+method, actx, err)
@@ -420,11 +417,11 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 		instructions = ""
 	}
 	// harness.session_meta goes with every session request (claude-agent-acp: claudeCode.options).
-	profileMeta, err := profileSessionMeta(os.Getenv("HARNESS_SESSION_META"))
+	meta, err := profileSessionMeta(os.Getenv("HARNESS_SESSION_META"))
 	if err != nil {
 		notice("%v: not passed", err)
 	}
-	meta := acpx.SessionMeta(profileMeta, instructions)
+	systemPrompt := acpx.SystemPrompt(instructions)
 
 	var st acpSessionState
 	if run.Session != "" && run.ResumeOf != "" {
@@ -434,7 +431,7 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 		if caps.SessionCapabilities.Resume != nil && canResume {
 			// session/resume continues without replaying the history.
 			rctx, done := call(setup)
-			r, err := resumer.ResumeSession(rctx, acp.ResumeSessionRequest{Meta: meta, SessionId: prev, Cwd: cwd, McpServers: servers})
+			r, err := resumer.ResumeSession(rctx, acp.ResumeSessionRequest{Meta: meta, SystemPrompt: systemPrompt, SessionId: prev, Cwd: cwd, McpServers: servers})
 			done()
 			if err == nil {
 				s.id, st = prev, acpSessionState{Modes: r.Modes, Options: r.ConfigOptions}
@@ -446,8 +443,12 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 			// session/load replays the conversation as updates: the transcript already has it.
 			cl.setReplaying(true)
 			lctx, done := call(setup)
-			r, err := conn.LoadSession(lctx, acp.LoadSessionRequest{Meta: meta, SessionId: prev, Cwd: cwd, McpServers: servers})
+			r, err := conn.LoadSession(lctx, acp.LoadSessionRequest{Meta: meta, SystemPrompt: systemPrompt, SessionId: prev, Cwd: cwd, McpServers: servers})
 			done()
+			if err != nil {
+				// Giving up on a load does not stop the agent: the rest of the replay may still come.
+				cl.drop(prev)
+			}
 			cl.setReplaying(false)
 			if err == nil {
 				s.id, st = prev, acpSessionState{Modes: r.Modes, Options: r.ConfigOptions}
@@ -465,7 +466,7 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	}
 	if s.id == "" {
 		nctx, done := call(setup)
-		ns, err := conn.NewSession(nctx, acp.NewSessionRequest{Meta: meta, Cwd: cwd, McpServers: servers})
+		ns, err := conn.NewSession(nctx, acp.NewSessionRequest{Meta: meta, SystemPrompt: systemPrompt, Cwd: cwd, McpServers: servers})
 		done()
 		if err != nil {
 			authNeeded("session/new", nctx, err)
@@ -616,7 +617,11 @@ func promptACP(ctx context.Context, conn acpConn, cl *acpClient, sid acp.Session
 	// The files a message attached (listed after its text by the control plane) go as resource
 	// links: the agent sees them as files.
 	body, files := harness.SplitAttachments(text)
-	resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sid, Prompt: acpx.PromptBlocks(body, files)})
+	blocks, err := acpx.PromptBlocks(body, files)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sid, Prompt: blocks})
 	if err == nil || ctx.Err() != nil {
 		return resp, err
 	}
@@ -633,7 +638,7 @@ func promptACP(ctx context.Context, conn acpConn, cl *acpClient, sid acp.Session
 		}
 		cl.flush()
 	}
-	return conn.Prompt(ctx, acp.PromptRequest{SessionId: sid, Prompt: acpx.PromptBlocks(body, files)})
+	return conn.Prompt(ctx, acp.PromptRequest{SessionId: sid, Prompt: blocks})
 }
 
 // lostTurnRe finds the turns Hermes's unknown_execution refusal names: "Send `/discard <id>`".
@@ -693,13 +698,18 @@ func firstPrompt(run *model.Run, fresh bool, instructions, resumePrompt string, 
 	return task
 }
 
-// clientCapabilities is what the runner offers the agent: elicitation when a person answers.
+// clientCapabilities is what the runner offers the agent: notices and compaction updates, which
+// it writes to the output, and elicitation when a person answers. Subagent sessions are not
+// declared (acpx.ClientCapabilities would): the transcript has one session, and an agent whose
+// client does not take them reports a subagent as a tool call of that session.
 func clientCapabilities(permissions string) acp.ClientCapabilities {
-	if permissions != harness.PermissionsAsk {
-		return acp.ClientCapabilities{}
+	c := acp.ClientCapabilities{Session: &acp.ClientSessionCapabilities{
+		Notices: &acp.NoticeCapabilities{}, Compaction: &acp.CompactionCapabilities{}}}
+	if permissions == harness.PermissionsAsk {
+		c.Elicitation = &acp.ElicitationCapabilities{
+			Form: &acp.ElicitationFormCapabilities{}, Url: &acp.ElicitationUrlCapabilities{}}
 	}
-	return acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{
-		Form: &acp.ElicitationFormCapabilities{}, Url: &acp.ElicitationUrlCapabilities{}}}
+	return c
 }
 
 // authMethodIDs lists the ids of the authentication methods an agent advertises.
@@ -708,11 +718,9 @@ func authMethodIDs(methods []acp.AuthMethod) []string {
 	for _, m := range methods {
 		switch {
 		case m.Agent != nil:
-			ids = append(ids, m.Agent.Id)
-		case m.EnvVar != nil:
-			ids = append(ids, m.EnvVar.Id)
+			ids = append(ids, string(m.Agent.Id))
 		case m.Terminal != nil:
-			ids = append(ids, m.Terminal.Id)
+			ids = append(ids, string(m.Terminal.Id))
 		}
 	}
 	return ids
@@ -879,15 +887,12 @@ func (q *promptQueue) next(ctx context.Context) (string, bool) {
 type acpClient struct {
 	emit        func(string)
 	permissions string // harness.PermissionsAllow (default) or PermissionsDeny
-	// systemPrompt reports whether the agent takes the client's system prompt (acpx.Wire); nil:
-	// it does not.
+	// systemPrompt reports whether the agent takes the client's system prompt
+	// (acpx.Conn.TakesSystemPrompt); nil: it does not.
 	systemPrompt func() bool
 	// instructionsDelivered: the instructions are in the agent's own configuration
 	// (harness.instructions), not to be sent again.
 	instructionsDelivered bool
-	// wire tells the SDK's updates from those it does not know (notices, compactions); nil: every
-	// update is the SDK's.
-	wire *acpx.Wire
 	// pending holds the requests waiting for a person (permissions ask), askTimeout how long.
 	pending    *acpx.Pending
 	askTimeout time.Duration
@@ -909,6 +914,7 @@ type acpClient struct {
 	msg       strings.Builder             // the agent message being streamed in chunks
 	thought   strings.Builder             // the agent's reasoning being streamed in chunks
 	replaying bool                        // session/load: history the transcript already has
+	dropped   acp.SessionId               // a session given up on: its updates are not this conversation's
 	commands  map[string]bool             // the slash commands the agent advertised
 	summaries map[string]*strings.Builder // compaction summaries being streamed, by compaction id
 	// diffs are the diffs last written for each tool call: a later line with the same ones
@@ -937,6 +943,13 @@ func (a *acpClient) setReplaying(v bool) {
 	a.mu.Unlock()
 }
 
+// drop leaves out what the agent still sends about a session the run did not get to continue.
+func (a *acpClient) drop(id acp.SessionId) {
+	a.mu.Lock()
+	a.dropped = id
+	a.mu.Unlock()
+}
+
 // flush writes the agent message gathered so far as one acp.message line.
 func (a *acpClient) flush() {
 	a.mu.Lock()
@@ -962,59 +975,52 @@ func (a *acpClient) isCommand(name string) bool {
 	return a.commands[name]
 }
 
-// extraUpdate writes the updates the SDK cannot decode (acpx.Wire): notices and compactions.
-func (a *acpClient) extraUpdate(u acpx.ExtraUpdate) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.extraUpdateLocked(u)
-}
-
-func (a *acpClient) extraUpdateLocked(u acpx.ExtraUpdate) {
-	if a.replaying {
+// summaryLocked gathers a compaction's summary, streamed in chunks. Called with a.mu held.
+func (a *acpClient) summaryLocked(c *acp.SessionUpdateCompactionSummaryChunk) {
+	if c.Content.Text == nil {
 		return
 	}
-	switch {
-	case u.Notice != nil:
-		// Not a break in the agent's message: one being streamed goes on and is written whole.
-		a.emit(harness.ACPLine{Type: harness.ACPNotice, Severity: u.Notice.Severity, Title: u.Notice.Title, Text: u.Notice.Description}.String())
-	case u.SummaryChunk != nil:
-		if a.summaries == nil {
-			a.summaries = map[string]*strings.Builder{}
-		}
-		b := a.summaries[u.SummaryChunk.ID]
-		if b == nil {
-			b = &strings.Builder{}
-			a.summaries[u.SummaryChunk.ID] = b
-		}
-		if b.Len() < maxACPDiffText {
-			b.WriteString(u.SummaryChunk.Text)
-		}
-	case u.Compaction != nil:
-		c := u.Compaction
-		l := harness.ACPLine{Type: harness.ACPCompaction, CompactionID: c.ID, Status: c.Status, Error: c.Error, Text: c.Summary}
-		if c.Status != "in_progress" {
-			if b := a.summaries[c.ID]; b != nil && l.Text == "" {
-				l.Text = b.String()
-			}
-			delete(a.summaries, c.ID)
-		}
-		a.emit(l.String())
+	if a.summaries == nil {
+		a.summaries = map[string]*strings.Builder{}
 	}
+	id := string(c.CompactionId)
+	b := a.summaries[id]
+	if b == nil {
+		b = &strings.Builder{}
+		a.summaries[id] = b
+	}
+	if b.Len() < maxACPDiffText {
+		b.WriteString(c.Content.Text.Text)
+	}
+}
+
+// compactionLocked writes a compaction's state: once it ended, with its summary (the update's
+// own, else the one streamed). Called with a.mu held.
+func (a *acpClient) compactionLocked(c *acp.SessionCompactionUpdate) {
+	id := string(c.CompactionId)
+	l := harness.ACPLine{Type: harness.ACPCompaction, CompactionID: id, Status: string(c.Status)}
+	l.Error, _ = c.Error.Value()
+	summary, _ := c.Summary.Value()
+	for _, b := range summary {
+		if b.Text != nil {
+			l.Text += b.Text.Text
+		}
+	}
+	if c.Status != acp.CompactionStatusInProgress {
+		if b := a.summaries[id]; b != nil && l.Text == "" {
+			l.Text = b.String()
+		}
+		delete(a.summaries, id)
+	}
+	a.emit(l.String())
 }
 
 func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	u := n.Update
-	// An update the SDK does not know reaches here as another kind's (a notice as a
-	// session_info_update): what it really is, the wire knows, in this same order.
-	if a.wire != nil {
-		if extra, sdk := a.wire.Classify(u); !sdk {
-			if extra != nil {
-				a.extraUpdateLocked(*extra)
-			}
-			return nil
-		}
+	if a.dropped != "" && n.SessionId == a.dropped {
+		return nil
 	}
 	// A cost reported while a load replays the history is the session's total so far: kept (the
 	// run's usage counts from it), not written.
@@ -1069,10 +1075,20 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		}
 		a.emit(l.String())
 	case u.SessionInfoUpdate != nil:
-		if t := u.SessionInfoUpdate.Title; t != nil && *t != "" {
-			a.emit(harness.ACPLine{Type: harness.ACPSessionInfo, Title: *t}.String())
+		if t, _ := u.SessionInfoUpdate.Title.Value(); t != "" {
+			a.emit(harness.ACPLine{Type: harness.ACPSessionInfo, Title: t}.String())
 		}
-
+	case u.Notice != nil:
+		// Not a break in the agent's message: one being streamed goes on and is written whole.
+		l := harness.ACPLine{Type: harness.ACPNotice, Severity: string(u.Notice.Severity), Title: u.Notice.Title}
+		if d := u.Notice.Description; d != nil {
+			l.Text = *d
+		}
+		a.emit(l.String())
+	case u.CompactionSummaryChunk != nil:
+		a.summaryLocked(u.CompactionSummaryChunk)
+	case u.CompactionUpdate != nil:
+		a.compactionLocked(u.CompactionUpdate)
 	case u.ToolCall != nil:
 		a.flushLocked()
 		tc := u.ToolCall
@@ -1083,13 +1099,11 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 	case u.ToolCallUpdate != nil:
 		tu := u.ToolCallUpdate
 		l := harness.ACPLine{Type: harness.ACPToolUpdate, ToolCallID: string(tu.ToolCallId)}
-		a.withDiffsLocked(&l, acpDiffs(tu.Content))
-		if tu.Status != nil {
-			l.Status = string(*tu.Status)
-		}
-		if tu.Title != nil {
-			l.Title = *tu.Title
-		}
+		content, _ := tu.Content.Value()
+		a.withDiffsLocked(&l, acpDiffs(content))
+		status, _ := tu.Status.Value()
+		l.Status = string(status)
+		l.Title, _ = tu.Title.Value()
 		if l.Status != "" || len(l.Diffs) > 0 {
 			a.flushLocked()
 			a.emit(l.String())
@@ -1150,22 +1164,20 @@ func acpDiffs(content []acp.ToolCallContent) []harness.ACPDiff {
 // diffChange reads what kind of change a diff is from its _meta, where codex-acp says it (kind:
 // add, update, delete) and keeps the patch it came from (diff_git_patch.oldPath: a different
 // path is a rename). Other agents say nothing: "".
-func diffChange(meta map[string]any, path string) (change, oldPath string) {
-	if meta == nil {
-		return "", ""
-	}
-	change, _ = meta["kind"].(string)
+func diffChange(meta acp.Meta, path string) (change, oldPath string) {
+	_ = meta.Get("kind", &change) // not a string: nothing said
 	switch change {
 	case "add", "update", "delete", "rename":
 	default:
 		change = ""
 	}
-	if patch, ok := meta["diff_git_patch"].(map[string]any); ok {
-		if old, _ := patch["oldPath"].(string); old != "" && old != path {
-			oldPath = old
-			if change == "" || change == "update" {
-				change = "rename"
-			}
+	var patch struct {
+		OldPath string `json:"oldPath"`
+	}
+	if err := meta.Get("diff_git_patch", &patch); err == nil && patch.OldPath != "" && patch.OldPath != path {
+		oldPath = patch.OldPath
+		if change == "" || change == "update" {
+			change = "rename"
 		}
 	}
 	return change, oldPath
@@ -1177,10 +1189,9 @@ func diffChange(meta map[string]any, path string) (change, oldPath string) {
 // ask a person answers (askPerson). Every request and its decision are recorded.
 func (a *acpClient) RequestPermission(ctx context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	l := harness.ACPLine{Type: harness.ACPPermission, ToolCallID: string(p.ToolCall.ToolCallId), Decision: "cancelled"}
-	if p.ToolCall.Title != nil {
-		l.Title = *p.ToolCall.Title
-	}
-	diffs := acpDiffs(p.ToolCall.Content)
+	l.Title, _ = p.ToolCall.Title.Value()
+	content, _ := p.ToolCall.Content.Value()
+	diffs := acpDiffs(content)
 	if a.permissions == harness.PermissionsAsk {
 		return a.askPermission(ctx, p, l, diffs)
 	}
@@ -1218,7 +1229,9 @@ pick:
 // answered with something the request did not offer, it is refused (cancelled outcome). The
 // decision is recorded as an acp.permission line and the resolution as acp.request_resolved.
 func (a *acpClient) askPermission(ctx context.Context, p acp.RequestPermissionRequest, l harness.ACPLine, diffs []harness.ACPDiff) (acp.RequestPermissionResponse, error) {
-	req := a.pending.Open(acpx.PermissionRequest(p))
+	r := acpx.PermissionRequest(p)
+	r.Changes = nil // the line's diffs are these, bounded
+	req := a.pending.Open(r)
 	rl := harness.ACPLine{Type: harness.ACPRequest, Request: &req, ToolCallID: req.ToolCallID}
 	a.mu.Lock()
 	// The request shows the whole change it is about: its own diffs, else the ones the tool
@@ -1324,11 +1337,11 @@ func (a *acpClient) awaitReply(ctx context.Context, id string) (acpx.Reply, stri
 	return reply, "timeout"
 }
 
-// UnstableCreateElicitation puts the agent's question to a person (permissions ask, which is when
+// CreateElicitation puts the agent's question to a person (permissions ask, which is when
 // the runner advertises elicitation): a form (AskUserQuestion, an MCP server's form) or a link
 // (an MCP server's OAuth sign-in). The answer is checked against the form; unanswered, or not
 // fitting, the question is cancelled.
-func (a *acpClient) UnstableCreateElicitation(ctx context.Context, p acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error) {
+func (a *acpClient) CreateElicitation(ctx context.Context, p acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	if a.permissions != harness.PermissionsAsk || a.pending == nil {
 		return acpx.CancelledElicitation(), nil // nobody to ask (not advertised either)
 	}
@@ -1358,9 +1371,9 @@ func (a *acpClient) UnstableCreateElicitation(ctx context.Context, p acp.Unstabl
 	return resp, nil
 }
 
-// UnstableCompleteElicitation: the agent says a link question was completed on its side (the
+// CompleteElicitation: the agent says a link question was completed on its side (the
 // sign-in finished). A question still waiting for the person's consent is answered by it.
-func (a *acpClient) UnstableCompleteElicitation(_ context.Context, n acp.UnstableCompleteElicitationNotification) error {
+func (a *acpClient) CompleteElicitation(_ context.Context, n acp.CompleteElicitationNotification) error {
 	if a.pending == nil {
 		return nil
 	}

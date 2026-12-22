@@ -128,9 +128,8 @@ func (f *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.Prompt
 	send(acp.UpdateAgentMessageText("lo"))
 	send(acp.StartToolCall("call_1", "Edit a.txt", acp.WithStartKind(acp.ToolKindEdit), acp.WithStartStatus(acp.ToolCallStatusPending),
 		acp.WithStartContent([]acp.ToolCallContent{acp.ToolDiffContent("/workspace/a.txt", "new line", "old line")})))
-	title := "Edit a.txt"
 	resp, err := f.conn().RequestPermission(ctx, acp.RequestPermissionRequest{SessionId: p.SessionId,
-		ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: &title},
+		ToolCall: acp.ToolCallUpdate{ToolCallId: "call_1", Title: acp.PatchSet("Edit a.txt")},
 		Options: []acp.PermissionOption{
 			{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
 			{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
@@ -157,6 +156,10 @@ func (f *fakeAgent) Authenticate(context.Context, acp.AuthenticateRequest) (acp.
 func (f *fakeAgent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, nil
 }
+func (f *fakeAgent) DeleteSession(context.Context, acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, nil
+}
+
 func (f *fakeAgent) CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	return acp.CloseSessionResponse{}, nil
 }
@@ -498,13 +501,13 @@ func TestACPRealAdapterOpensASession(t *testing.T) {
 
 // loggedInit logs what the agent says about itself in initialize: capabilities, auth methods.
 type loggedInit struct {
-	*acp.ClientSideConnection
+	*acpx.Conn
 	t           *testing.T
 	loadSession bool
 }
 
 func (c *loggedInit) Initialize(ctx context.Context, p acp.InitializeRequest) (acp.InitializeResponse, error) {
-	r, err := c.ClientSideConnection.Initialize(ctx, p)
+	r, err := c.Conn.Initialize(ctx, p)
 	if err == nil {
 		b, _ := json.Marshal(struct {
 			Agent        any `json:"agent"`
@@ -544,10 +547,11 @@ func openRealACP(t *testing.T, isolate []string, agent, home string, env []strin
 			notices = append(notices, l)
 		}
 	}
-	// The runner's own wiring (executeACP): the wire carries the system prompt.
-	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{})
-	cl := &acpClient{emit: emit, systemPrompt: wire.SystemPrompt}
-	conn := &loggedInit{ClientSideConnection: acp.NewClientSideConnection(cl, wire, wire), t: t}
+	// The runner's own wiring (executeACP).
+	cl := &acpClient{emit: emit}
+	dialed := acpx.Dial(cl, stdin, stdout)
+	cl.systemPrompt = dialed.TakesSystemPrompt
+	conn := &loggedInit{Conn: dialed, t: t}
 	s, ok := openACPSession(ctx, conn, cl, run, emit)
 	if !ok || s.id == "" {
 		t.Fatalf("no session: %q\nadapter stderr:\n%s", notices, stderr.String())

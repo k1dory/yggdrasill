@@ -273,18 +273,18 @@ func TestACPClaudeExampleTakesTheSystemPromptAndMode(t *testing.T) {
 	}
 	// The runner's own wiring: notices and compaction updates asked for, the profile's session
 	// options in _meta (the adapter refuses options it cannot take).
-	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
 	// A person answers (permissions ask): the client offers elicitation, which the adapter takes.
-	cl := &acpClient{emit: emit, wire: wire, systemPrompt: wire.SystemPrompt, permissions: harness.PermissionsAsk}
-	conn := wire.Connect(cl)
+	cl := &acpClient{emit: emit, permissions: harness.PermissionsAsk}
+	conn := acpx.Dial(cl, stdin, stdout)
+	cl.systemPrompt = conn.TakesSystemPrompt
 	meta, _ := json.Marshal(profile.Harness.SessionMeta)
 	t.Setenv("HARNESS_SESSION_META", string(meta))
 	s, ok := openACPSession(ctx, conn, cl, &model.Run{ID: "run_claude"}, emit)
 	switch {
 	case !ok:
 		t.Fatalf("no session: %q\nadapter stderr:\n%s", notices, stderr.String())
-	case !wire.SystemPrompt() || !s.instructions:
-		t.Fatalf("the adapter's system prompt was not used (capability %v)", wire.SystemPrompt())
+	case !conn.TakesSystemPrompt() || !s.instructions:
+		t.Fatalf("the adapter's system prompt was not used (capability %v)", conn.TakesSystemPrompt())
 	case len(notices) != 0:
 		t.Fatalf("notices: %q", notices)
 	}
