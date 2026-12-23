@@ -89,6 +89,8 @@ type PodConfig struct {
 	// the gateway's root certificate, mounted into pods so the init container can trust the
 	// registrar before it has bootstrapped. "" disables the mount.
 	GatewayCAConfigMap string
+	// Docker, when set, gives every agent pod a container engine (docker.go).
+	Docker *DockerConfig
 }
 
 // GatewayCAKey is the key of the gateway root inside GatewayCAConfigMap.
@@ -356,6 +358,9 @@ func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, err
 		env = append(env, corev1.EnvVar{Name: "SANDBOX_HARNESS_FILES", Value: string(files)})
 	}
 	image := c.Image
+	if c.Docker != nil {
+		env = append(env, dockerEnv()...)
+	}
 	env = append(env, sortedEnv(c.Env, nil)...)
 	secCtx := &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
@@ -433,6 +438,9 @@ func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, err
 	if c.GatewayCAConfigMap != "" {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "gateway-ca", VolumeSource: corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.GatewayCAConfigMap}, Optional: ptr.To(true)}}})
+	}
+	if c.Docker != nil {
+		addDocker(pod, c, pullPolicy)
 	}
 	if c.RuntimeClassName != "" {
 		pod.Spec.RuntimeClassName = ptr.To(c.RuntimeClassName)

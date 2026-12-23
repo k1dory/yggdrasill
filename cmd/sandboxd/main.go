@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/utils/ptr"
 
 	"agent-sandbox/internal/apikeys"
 	"agent-sandbox/internal/app"
@@ -264,6 +265,10 @@ func serve(cfgPath string, log *slog.Logger) error {
 			return fmt.Errorf("kubernetes: %w", err)
 		}
 		k := cfg.Kube
+		var docker *kube.DockerConfig
+		if d := k.Docker; d.Image != "" {
+			docker = ptr.To(kube.DockerConfig(d))
+		}
 		rt = &kube.Runtime{Client: client, Cfg: kube.PodConfig{
 			Namespace: k.Namespace, Image: k.Image, ImagePullPolicy: k.ImagePullPolicy, ServiceAccount: k.ServiceAccount,
 			NetworkAttachment: k.NetworkAttachment, CheckNetworkPolicy: k.NetworkAttachment == "", GatewayIP: k.GatewayIP, RegistrarURL: k.RegistrarURL, APIURL: k.APIURL,
@@ -274,6 +279,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 			HarnessMode: k.HarnessMode, HarnessMCP: k.HarnessMCP, HarnessAuthMethod: k.HarnessAuthMethod,
 			Env: k.Env, PriorityClassName: k.PriorityClassName,
 			TerminationSeconds: k.TerminationSeconds, PodFirewall: *k.PodFirewall, GatewayCAConfigMap: *k.GatewayCAConfigMap,
+			Docker: docker,
 		}}
 		reg.Resolver = &kube.Resolver{Client: client, Namespace: k.Namespace, Audience: k.TokenAudience}
 		publishCA = rt.(*kube.Runtime).PublishGatewayCA

@@ -1,0 +1,84 @@
+{{- if .Values.agent.docker.enabled }}
+{{- if ne .Values.network.type "cluster" }}
+{{- fail "agent.docker needs network.type cluster (the VLAN layout's in-pod firewall needs NET_ADMIN)" }}
+{{- end }}
+# What the container engine of agent pods needs on a node, on any cluster: its seccomp profile in
+# the kubelet's directory, and /dev/net/tun as a resource a pod can ask for. The profile is
+# installed first: a node that offers the resource has the profile.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agent-sandbox.fullname" . }}-docker-seccomp
+  labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
+data:
+  profile.json: |
+{{ .Files.Get "files/seccomp-docker.json" | trimSuffix "\n" | indent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "agent-sandbox.fullname" . }}-docker-node
+  labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: agent-sandbox-docker-node, app.kubernetes.io/instance: {{ .Release.Name }} }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: agent-sandbox-docker-node, app.kubernetes.io/instance: {{ .Release.Name }} }
+      annotations:
+        checksum/profile: {{ include "agent-sandbox.dockerSeccomp" . }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.agent.docker.node.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: seccomp
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              mkdir -p "$(dirname "/seccomp/$PROFILE")"
+              cp /profile/profile.json "/seccomp/$PROFILE.tmp"
+              mv "/seccomp/$PROFILE.tmp" "/seccomp/$PROFILE"
+          env:
+            - { name: PROFILE, value: {{ include "agent-sandbox.dockerSeccomp" . | quote }} }
+          securityContext: &locked
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: profile, mountPath: /profile, readOnly: true }
+            - { name: seccomp, mountPath: /seccomp }
+      containers:
+        - name: device-plugin
+          image: {{ .Values.agent.docker.node.devicePluginImage }}
+          args:
+            - --domain=agent-sandbox.io
+            - --device
+            - |
+              name: tun
+              groups:
+                - count: {{ .Values.agent.docker.node.podsPerNode }}
+                  paths: [{ path: /dev/net/tun }]
+          resources:
+            requests: { cpu: 10m, memory: 20Mi }
+            limits: { memory: 64Mi }
+          securityContext: *locked
+          volumeMounts:
+            - { name: plugins, mountPath: /var/lib/kubelet/device-plugins }
+            - { name: dev, mountPath: /dev/net, readOnly: true }
+      volumes:
+        - name: profile
+          configMap: { name: {{ include "agent-sandbox.fullname" . }}-docker-seccomp }
+        - name: seccomp
+          hostPath: { path: {{ .Values.agent.docker.node.kubeletDir }}/seccomp, type: DirectoryOrCreate }
+        - name: plugins
+          hostPath: { path: {{ .Values.agent.docker.node.kubeletDir }}/device-plugins, type: Directory }
+        - name: dev
+          hostPath: { path: /dev/net, type: Directory }
+{{- end }}

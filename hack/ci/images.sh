@@ -11,7 +11,7 @@ cd "$ci_root"
 ci_docker
 command -v python3 >/dev/null || ci_die "images: python3 is required (hack/test-netlock.py)"
 prefix=${IMAGE_PREFIX:-agent-sandbox} tag=${IMAGE_TAG:-ci}
-sandboxd=$prefix/sandboxd:$tag ctl=$prefix/sandboxctl:$tag agent=$prefix/agent:$tag hermes=$prefix/agent-hermes:$tag
+sandboxd=$prefix/sandboxd:$tag ctl=$prefix/sandboxctl:$tag agent=$prefix/agent:$tag hermes=$prefix/agent-hermes:$tag docker=$prefix/agent-docker:$tag
 
 echo "== build"
 # Each build also records the id of the image it produced (--iidfile): the vulnerability scan
@@ -25,6 +25,7 @@ docker build -f images/agent/Dockerfile $("$ci_dir/versions.sh" build-args) -t "
 docker build -f images/sandboxd/Dockerfile -t "$sandboxd" --iidfile "$iids/sandboxd" .
 docker build -f images/sandboxd/Dockerfile --target sandboxctl -t "$ctl" --iidfile "$iids/sandboxctl" .
 docker build -f images/agent-hermes/Dockerfile $("$ci_dir/versions.sh" hermes-build-args) -t "$hermes" --iidfile "$iids/agent-hermes" .
+docker build -f images/agent-docker/Dockerfile $("$ci_dir/versions.sh" docker-build-args) -t "$docker" --iidfile "$iids/agent-docker" .
 
 echo "== agent image: the harnesses of versions.env, installed and labelled"
 # The label is what an operator reads off a pulled image (docker inspect); the binary is what
@@ -53,6 +54,21 @@ acp_adapter() { # acp_adapter LABEL-NAME PACKAGE WANT
 }
 acp_adapter claude-agent-acp @agentclientprotocol/claude-agent-acp "$CLAUDE_AGENT_ACP_VERSION"
 acp_adapter codex-acp @agentclientprotocol/codex-acp "$CODEX_ACP_VERSION"
+
+echo "== docker: the client in both agent images, the engine's settings in its own"
+for image in "$agent" "$hermes"; do
+  seen=$(docker run --rm --entrypoint /bin/sh "$image" -lc 'docker --version; docker compose version; docker buildx version' 2>&1 || true)
+  for want in "$AGENT_DOCKER_CLI_VERSION" "${COMPOSE_VERSION#v}" "${BUILDX_VERSION#v}"; do
+    case "$seen" in *"$want"*) ;; *) ci_die "images: $image: docker client $want missing: '$seen'" ;; esac
+  done
+done
+# What podman ends up with after its own files and the base image's: the wrapper that gives nested
+# containers the pod's root, and no container in the pod's own network.
+test "$(docker run --rm --entrypoint id "$docker" -u)" = 1000 || ci_die "images: agent-docker must run as uid 1000"
+seen=$(docker run --rm --entrypoint /bin/sh "$docker" -c \
+  'cat /usr/share/containers/containers.conf.d/*.conf /etc/containers/containers.conf /etc/containers/containers.conf.d/*.conf 2>/dev/null | grep -E "^(runtime|netns|userns) *="' || true)
+[ "$(grep ^runtime <<<"$seen" | tail -1)" = 'runtime = "agent-crun"' ] || ci_die "images: agent-docker: another file sets the runtime after ours: $seen"
+! grep -qE '^(netns|userns)' <<<"$seen" || ci_die "images: agent-docker: the base image's host namespaces are still configured: $seen"
 
 echo "== control plane: git present, nonroot"
 docker run --rm --entrypoint git "$sandboxd" --version
@@ -157,7 +173,7 @@ echo "== every image: known vulnerabilities (trivy $TRIVY_VERSION; every HIGH an
 # Each image is exported from the daemon by its recorded id with the docker CLI (so whatever
 # the CLI needs to reach the daemon, a TLS context included, is what the scan uses too) and
 # scanned from the archive, one at a time: the archive of the largest image is a few GiB.
-for name in sandboxd sandboxctl agent agent-hermes; do
+for name in sandboxd sandboxctl agent agent-hermes agent-docker; do
   id=$(cat "$iids/$name" 2>/dev/null) && [ -n "$id" ] || ci_die "images: no image id recorded for the $name build"
   skip=""
   [ "$name" = agent-hermes ] && skip=opt/hermes

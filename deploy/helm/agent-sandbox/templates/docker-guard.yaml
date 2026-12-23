@@ -1,0 +1,83 @@
+{{- if .Values.agent.docker.enabled }}
+{{- $sa := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "agent-sandbox.fullname" .) }}
+{{- $name := printf "%s-%s-pods" .Release.Namespace (include "agent-sandbox.fullname" .) }}
+# The guard at the API server: whatever pod sandboxd asks for, it is one of the two shapes the
+# product has — locked-down containers, and in agent pods the engine sidecar with exactly the
+# relaxations it needs. Written as what is allowed; a defect in sandboxd or a crafted request
+# cannot widen it. It judges by who creates the pod, not by the pod's labels, and needs
+# Kubernetes 1.30+.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  matchConditions:
+    - name: created-by-sandboxd
+      expression: request.userInfo.username == {{ $sa | squote }}
+  variables:
+    - name: all
+      expression: >-
+        object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])
+    - name: engine
+      expression: object.spec.?initContainers.orValue([]).filter(c, c.name == 'docker')
+    - name: locked
+      expression: >-
+        object.spec.containers + object.spec.?initContainers.orValue([]).filter(c, c.name != 'docker') + object.spec.?ephemeralContainers.orValue([])
+  validations:
+    - expression: object.spec.?hostUsers.orValue(true) == false
+      message: "agent pods must have their own user namespace (hostUsers: false)"
+    - expression: >-
+        !object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false)
+      message: "host namespaces are forbidden"
+    - expression: >-
+        object.spec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.projected) || has(v.configMap))
+      message: "only emptyDir, persistentVolumeClaim, projected and configMap volumes are allowed"
+    - expression: >-
+        object.spec.?volumes.orValue([]).all(v, !has(v.projected) || v.projected.?sources.orValue([]).all(x, has(x.serviceAccountToken)))
+          && variables.all.all(c, c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef))
+          && c.?envFrom.orValue([]).all(e, !has(e.secretRef)))
+      message: "an agent pod may not read a Secret, through a volume or its environment"
+    - expression: >-
+        variables.all.all(c, !c.?securityContext.privileged.orValue(false)
+          && c.?securityContext.capabilities.drop.orValue([]).exists(x, x == 'ALL')
+          && c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0))
+      message: "every container drops ALL capabilities; privileged and hostPort are forbidden"
+    - expression: >-
+        object.spec.?securityContext.runAsNonRoot.orValue(false) && object.spec.?securityContext.seccompProfile.type.orValue('') == 'RuntimeDefault'
+          && object.spec.?securityContext.sysctls.orValue([]).size() == 0
+          && object.spec.?securityContext.appArmorProfile.type.orValue('RuntimeDefault') == 'RuntimeDefault'
+      message: "the pod must run as non-root under the runtime's default seccomp and AppArmor profiles, without sysctls"
+    - expression: >-
+        variables.locked.all(c, c.?securityContext.allowPrivilegeEscalation.orValue(true) == false
+          && c.?securityContext.capabilities.add.orValue([]).size() == 0
+          && c.?securityContext.runAsNonRoot.orValue(true) && c.?securityContext.runAsUser.orValue(1000) != 0
+          && c.?securityContext.procMount.orValue('Default') == 'Default'
+          && c.?securityContext.seccompProfile.type.orValue('RuntimeDefault') == 'RuntimeDefault'
+          && c.?securityContext.appArmorProfile.type.orValue('RuntimeDefault') == 'RuntimeDefault')
+      message: "only the docker sidecar may be relaxed"
+    - expression: >-
+        variables.engine.all(c, c.image == {{ include "agent-sandbox.dockerImage" . | squote }}
+          && c.?securityContext.runAsUser.orValue(0) == 1000
+          && c.?securityContext.runAsNonRoot.orValue(true)
+          && c.?securityContext.capabilities.add.orValue([]).all(x, x in ['SETUID', 'SETGID'])
+          && c.?securityContext.seccompProfile.type.orValue('') == 'Localhost'
+          && c.?securityContext.seccompProfile.localhostProfile.orValue('') == {{ include "agent-sandbox.dockerSeccomp" . | squote }})
+      message: "the docker sidecar runs the engine image as uid 1000 under its own seccomp profile, with SETUID and SETGID at most"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+{{- end }}

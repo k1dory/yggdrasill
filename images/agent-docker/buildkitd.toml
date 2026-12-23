@@ -1,0 +1,15 @@
+# The builder of a sandbox pod (cmd/agent-docker). RUN steps share the pod's process namespace
+# (noProcessSandbox): the boundary is the pod, not the builder.
+[worker.oci]
+  enabled = true
+  binary = "/usr/local/bin/agent-buildkit-runc"
+  rootless = true
+  noProcessSandbox = true
+  networkMode = "host"
+  snapshotter = "overlayfs"
+  gc = true
+  maxUsedSpace = "50%"
+[worker.containerd]
+  enabled = false
+[dns]
+  nameservers = ["169.254.77.1"]
