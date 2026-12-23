@@ -5,6 +5,7 @@
 //   - `podman system service`, which speaks the Docker API on $DOCKER_RUN_DIR/docker.sock;
 //   - buildkitd, the builder of `docker build` and `docker compose build`;
 //   - the health checks' schedule (health.go), which podman leaves to systemd;
+//   - the records that let named volumes outlive the pod (volumes.go);
 //   - the relay (relay.go), which carries the nested containers' HTTPS to the gateway under the
 //     sandbox's own identity, so the gateway's policy holds for them as it does for the agent;
 //   - the OCI runtime wrapper (oci.go), which hands every nested container the relay's root.
@@ -25,6 +26,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,8 +36,9 @@ const (
 	// relayIP is the relay's address inside the rootless network namespace, where the nested
 	// containers' bridges are. Link-local, held by that namespace's loopback: no published port
 	// of the pod can collide with it.
-	relayIP = "169.254.77.1"
-	builder = "sandbox" // the buildx builder's name (BUILDX_BUILDER in the agent container)
+	relayIP  = "169.254.77.1"
+	stopTime = 8 * time.Second // how long a container has after SIGTERM when the pod ends
+	builder  = "sandbox"       // the buildx builder's name (BUILDX_BUILDER in the agent container)
 )
 
 // layout is where the sidecar keeps its files. Nothing under /run: podman puts a directory of its
@@ -44,6 +47,7 @@ type layout struct {
 	run   string // sockets and the buildx builder, shared with the agent container
 	data  string // images, layers, build cache
 	priv  string // the relay's root, never shared
+	vols  string // named volumes, on the workspace volume (volume_path in containers.conf)
 	certs string // the sandbox's identity, written by agent-init
 	gw    string // the gateway's address
 }
@@ -59,6 +63,7 @@ func layoutFromEnv() layout {
 	return layout{
 		run: env("DOCKER_RUN_DIR", "/docker"), data: env("DOCKER_DATA_DIR", "/var/lib/agent-docker"),
 		priv: env("DOCKER_PRIVATE_DIR", "/var/lib/agent-docker-private"), certs: env("CERT_DIR", "/certs"), gw: os.Getenv("GATEWAY_IP"),
+		vols: env("DOCKER_VOLUMES_DIR", "/workspace/home/.local/share/agent-docker"),
 	}
 }
 
@@ -133,8 +138,23 @@ func serve(ctx context.Context, l layout) error {
 	if err := writeBuilder(ctx, l); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
+	_, err = os.Stat(filepath.Join(l.data, "containers")) // podman's storage (graphroot)
+	vols := newVolumes(l.vols)
+	if err := vols.restore(ctx, errors.Is(err, fs.ErrNotExist)); err != nil {
+		return fmt.Errorf("volumes: %w", err)
+	}
+	// The engine outlives the signal: containers whose data is kept get to stop in order first.
+	term := ctx
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer cancel(nil)
+	go func() {
+		select {
+		case <-term.Done():
+			stopContainers(ctx)
+			cancel(nil)
+		case <-ctx.Done():
+		}
+	}()
 	// podman itself pulls from the pod's namespace, not from the containers'.
 	registry, err := registryEnv(ctx, cancel, newRelay(l, root), l)
 	if err != nil {
@@ -159,13 +179,27 @@ func serve(ctx context.Context, l layout) error {
 	}
 	run("podman", registry,
 		"podman", "system", "service", "--time=0", "unix://"+l.dockerSock())
-	go newHealthChecks(l.dockerSock()).run(ctx)
+	api := newHealthChecks(l.dockerSock())
+	go api.run(ctx)
+	go vols.run(ctx, api, 2*time.Second)
 	run("netns", nil, "podman", "unshare", "--rootless-netns", "agent-docker", "netns")
 	<-ctx.Done()
 	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
 		return err
 	}
 	return nil
+}
+
+// stopContainers gives a database the time to close its files. The kubelet signals the sidecar
+// after the agent container is gone, with what is left of the pod's grace period.
+func stopContainers(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, stopTime+5*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "podman", "stop", "--all", "--time", strconv.Itoa(int(stopTime.Seconds())))
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		log.Printf("stopping containers: %v", err)
+	}
 }
 
 // registryEnv starts the relay as an HTTP proxy on the namespace's loopback and returns the

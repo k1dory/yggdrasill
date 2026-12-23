@@ -44,6 +44,10 @@ func dockerEnv() []corev1.EnvVar {
 func addDocker(pod *corev1.Pod, c PodConfig, pull corev1.PullPolicy) {
 	d := c.Docker
 	pod.Spec.HostUsers = ptr.To(false)
+	// Named volumes lie on the workspace volume with the owners and modes their containers gave
+	// them. The default policy opens every file to the group again at each start, and Postgres
+	// refuses a data directory that is open.
+	pod.Spec.SecurityContext.FSGroupChangePolicy = ptr.To(corev1.FSGroupChangeOnRootMismatch)
 	run := corev1.VolumeMount{Name: "docker-run", MountPath: dockerRunDir}
 	quantities := func(cpu, memory string) corev1.ResourceList {
 		rl := corev1.ResourceList{}

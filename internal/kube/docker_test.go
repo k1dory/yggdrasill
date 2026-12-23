@@ -35,6 +35,9 @@ func TestDockerRelaxesTheSidecarOnly(t *testing.T) {
 	if pod.Spec.HostUsers == nil || *pod.Spec.HostUsers {
 		t.Error("a pod with the engine must have its own user namespace")
 	}
+	if p := pod.Spec.SecurityContext.FSGroupChangePolicy; p == nil || *p != corev1.FSGroupChangeOnRootMismatch {
+		t.Error("the files of named volumes would be opened to the group at every start")
+	}
 	inits := pod.Spec.InitContainers
 	d := inits[len(inits)-1]
 	if d.Name != "docker" || d.Image != "engine:test" || d.RestartPolicy == nil || *d.RestartPolicy != corev1.ContainerRestartPolicyAlways || d.StartupProbe == nil {

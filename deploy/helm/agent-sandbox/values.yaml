@@ -163,7 +163,9 @@ agent:
       repository: registry.example.com/agent-sandbox/agent-docker
       tag: latest
     # Images, layers and build cache on the node's disk. They go with the pod (sleep, rollout);
-    # a pod that exceeds the size is evicted.
+    # a pod that exceeds the size is evicted. Named volumes are not here: they stay on the
+    # sandbox's own volume (agent.volumeSize), so a database survives sleep. Containers do not:
+    # `docker compose up -d` starts them again.
     storage: 20Gi
     # The engine and every container the agent starts, apart from the agent's own resources.
     resources:
