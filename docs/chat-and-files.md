@@ -579,8 +579,13 @@ also after a sleep) and starts it again when it ends.
   `running`; `stopped` while the sandbox has no pod. A command that ends is started again after 1, 2,
   4 and 8 seconds and is `failed` after five failures in a row (ten minutes of running wipe the
   count). It is `failed` at once when it listens on a loopback address only, or on nothing for ten
-  minutes. `error` says why, `log` has the last 32 KiB of output, the secrets the runner knows
+  minutes, or hangs up on every connection for as long. `error` says why, `log` has the last 32 KiB of output, the secrets the runner knows
   masked. The same `PUT` again starts a failed service again.
+- **What a visitor sees.** From the wake of the sandbox until the port answers, one page that asks
+  again by itself (503 with `Retry-After`). Of a `failed` service the page says only that it failed
+  (502): reason and log are read through the API. Scripts, API calls and WebSockets get the same
+  statuses with `{"error", "code"}` as JSON instead of a page. A silent port without a service, or
+  of a service that runs, is a plain 502.
 - **The port is taken** when the agent already runs a server of its own on it: stop that one first.
 - **Change and end.** A `PUT` with another body and a `DELETE` end the old process with everything it
   started (SIGTERM, SIGKILL ten seconds later) before anything new starts. Sleep, deletion and a
@@ -595,9 +600,14 @@ also after a sleep) and starts it again when it ends.
 - **Releases.** A pod whose agent image has no services yet is said to be so: `PUT` answers 409
   `runner_outdated`, and a declared service is `failed` with the reason.
 
-**Docker Compose** (sandboxes with Docker): the agent runs `docker compose up -d`. In the foreground
-`docker compose up` ends with the run and stops its containers. The containers are not a service:
-they are gone after a sleep, and `up -d` as a service's command only ends again and again.
+**Docker Compose** (sandboxes with Docker). A project that is to stay is a service whose command is
+`docker compose up`, in the foreground: it comes up again after a sleep, and a change or a `DELETE`
+stops its containers. `port` is the published one, and the service is `running` when the container
+behind it takes connections, not when the engine does. Keep a container's `stop_grace_period` at
+the default of ten seconds or below: a longer stop outlasts the service's, and the next start finds
+the port still taken. `docker compose up -d` is for the agent's own use within a conversation: such
+containers outlive the run, are gone after a sleep, and as a service's command it only ends again
+and again.
 
 ## Design notes
 
