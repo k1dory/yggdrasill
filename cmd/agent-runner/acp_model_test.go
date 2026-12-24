@@ -97,6 +97,7 @@ func modelCallThroughGateway(t *testing.T, example, name, bin string, host strin
 		t.Fatalf("the example's command %q does not run %s", profile.Harness.Command, name)
 	}
 	home := os.Getenv("HOME")
+	t.Cleanup(func() { removeHomeFirst(t, home) })
 	files, _ := json.Marshal(profile.Harness.Files)
 	if _, err := writeHarnessFiles(string(files), home); err != nil {
 		t.Fatal(err)
