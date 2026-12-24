@@ -1,4 +1,4 @@
-// Package ingress is the preview proxy: <name>-<owner>.<domain> → sandbox IP:port.
+// Package ingress is the preview proxy: <name>-<key>.<domain> → sandbox IP:port.
 //
 // Access levels: link (anyone with the URL), sso / members (needs a cookie issued from an
 // HMAC ticket that your auth service mints after checking the user; that service's
@@ -61,7 +61,7 @@ const cookieName = "__Host-sandbox_pv"
 const callbackPath = "/__sandbox/auth"
 
 // ticket is what the sign-in ticket and the cookie carry. The host alone does not name a
-// sandbox for long: <name>-<owner> comes back when the sandbox is deleted and created again, so
+// sandbox for long: a host may lead to another sandbox later (<name>-<owner> ones did), so
 // the ticket also names the sandbox, its tenant and the access generation it was issued under
 // (bumped when the preview is closed or its access level changes). A ticket of an earlier
 // sandbox or generation is refused.

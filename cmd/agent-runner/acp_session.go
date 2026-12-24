@@ -40,15 +40,16 @@ func named(s acpx.Setting, name string) acpx.Setting {
 // configureACPSession puts a freshly opened, loaded or resumed session in the profile's mode, on
 // its model and its reasoning level, through what the agent advertised (acpx.Configure). What
 // cannot be applied is reported, never fatal: the agent runs with its own default. Each setting's
-// call has a context of its own from call (a deadline per call, not one for all of them).
-func configureACPSession(call func() (context.Context, context.CancelFunc), conn acpConn, sid acp.SessionId, st acpSessionState, s acpSettings, notice func(string, ...any)) {
+// call has a context of its own from call (a deadline per call, not one for all of them). The
+// session's state after it is returned.
+func configureACPSession(call func() (context.Context, context.CancelFunc), conn acpConn, sid acp.SessionId, st acpSessionState, s acpSettings, notice func(string, ...any)) acpSessionState {
 	if s.mode == "" && s.model == "" && s.thoughtLevel == "" {
-		return
+		return st
 	}
 	cf, ok := conn.(acpx.Configurer)
 	if !ok {
 		notice("the connection cannot configure the session: harness.mode, the model and the thought level are left to the agent")
-		return
+		return st
 	}
 	for _, c := range []struct {
 		setting acpx.Setting
@@ -64,6 +65,15 @@ func configureACPSession(call func() (context.Context, context.CancelFunc), conn
 		}
 		st = next
 	}
+	return st
+}
+
+// selectedModel is the model the session's options say is selected ("": the agent offers none).
+func selectedModel(options []acp.SessionConfigOption) string {
+	if opt := acpx.ConfigOption(options, acp.SessionConfigOptionCategoryModel); opt != nil {
+		return string(opt.CurrentValue)
+	}
+	return ""
 }
 
 // profileSessionMeta is harness.session_meta (HARNESS_SESSION_META, a JSON object): metadata

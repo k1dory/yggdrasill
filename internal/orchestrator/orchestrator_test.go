@@ -71,10 +71,10 @@ func TestLifecycle(t *testing.T) {
 	waitStatus(t, o, sb.ID, model.StatusRunning)
 
 	sb, err = o.SetPreview(ctx, sb.ID, 3000, "")
-	if err != nil || sb.Preview == nil || sb.Preview.Host != "shop-alice.preview.test" || sb.Preview.Access != model.AccessMembers {
+	if err != nil || sb.Preview == nil || sb.Preview.Host != o.PreviewHost(sb) || sb.Preview.Access != model.AccessMembers {
 		t.Fatalf("preview: %v %+v", err, sb.Preview)
 	}
-	if _, err := o.Store.SandboxByPreviewHost(ctx, "shop-alice.preview.test"); err != nil {
+	if _, err := o.Store.SandboxByPreviewHost(ctx, sb.Preview.Host); err != nil {
 		t.Fatal("preview host lookup failed")
 	}
 	evs, _ := o.Store.ListEvents(ctx, sb.ID, 0, 0)

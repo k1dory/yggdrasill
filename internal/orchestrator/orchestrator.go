@@ -12,6 +12,8 @@ package orchestrator
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1638,15 +1640,28 @@ func (o *Orchestrator) SetPreview(ctx context.Context, id string, port int, acce
 			sb.Preview = nil
 			return nil
 		}
-		sb.Preview = &model.Preview{Port: port, Access: access, Host: o.PreviewHost(sb)}
+		host := o.PreviewHost(sb)
+		// An open preview keeps the address it was given, whatever form that had.
+		if p := sb.Preview; p != nil && strings.HasSuffix(p.Host, "."+o.Cfg.PreviewDomain) {
+			host = p.Host
+		}
+		sb.Preview = &model.Preview{Port: port, Access: access, Host: host}
 		return nil
 	})
 }
 
-// PreviewHost is <name>-<owner>.<domain>.
+// PreviewHost is <name>-<key>.<domain>, where key is 16 characters derived from the sandbox's id.
+// Nothing a client writes freely (the name, the owner) can lead to another sandbox's address: the
+// key has a fixed length, so where the name ends is never in doubt. A long name is cut to fit the
+// 63 characters of a DNS label.
 func (o *Orchestrator) PreviewHost(sb *model.Sandbox) string {
-	owner := strings.ToLower(regexp.MustCompile(`[^a-z0-9-]`).ReplaceAllString(strings.ToLower(sb.Owner), "-"))
-	return fmt.Sprintf("%s-%s.%s", sb.Name, owner, o.Cfg.PreviewDomain)
+	sum := sha256.Sum256([]byte("preview|" + sb.ID))
+	key := strings.ToLower(base32.StdEncoding.EncodeToString(sum[:10]))
+	name := sb.Name
+	if most := 63 - 1 - len(key); len(name) > most {
+		name = strings.TrimRight(name[:most], "-")
+	}
+	return fmt.Sprintf("%s-%s.%s", name, key, o.Cfg.PreviewDomain)
 }
 
 // Run is the background work of the control plane: whichever replica holds the leadership
