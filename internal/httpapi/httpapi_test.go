@@ -68,6 +68,16 @@ func newStack(t *testing.T) *stack {
 
 func call(t *testing.T, method, url, token string, body any, headers map[string]string) (*http.Response, []byte) {
 	t.Helper()
+	resp, out := rawCall(t, method, url, token, body, headers)
+	for _, bad := range checkAnswer(method, url, resp, out) {
+		t.Errorf("contract: %s", bad)
+	}
+	return resp, out
+}
+
+// rawCall is call without the contract: for a server that is not the platform's or the gateway's.
+func rawCall(t *testing.T, method, url, token string, body any, headers map[string]string) (*http.Response, []byte) {
+	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
 		if s, ok := body.(string); ok {

@@ -21,7 +21,7 @@ import (
 	"agent-sandbox/internal/store"
 )
 
-// Round 2 of the review (wiki ревью-codex-agent-sandbox-main-2026-11-06), item 4: an
+// Round 2 of the review, item 4: an
 // Idempotency-Key never yields two resources, whatever happens between the creation and the
 // recording of its result.
 

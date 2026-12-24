@@ -48,10 +48,10 @@ func TestServerErrorsAreErrorLinesWithTheirIDs(t *testing.T) {
 	status := telemetry.ErrorsTotal.WithLabelValues("http", "status_5xx")
 	bi, bs := testutil.ToFloat64(internal), testutil.ToFloat64(status)
 
-	call(t, "POST", srv.URL+"/v1/sandboxes/sb_e1/runs/run_e1/input", "", nil, map[string]string{"X-Request-Id": "req-e1"})
-	call(t, "GET", srv.URL+"/v1/sandboxes/sb_e2", "", nil, map[string]string{"X-Request-Id": "req-e2"})
-	call(t, "GET", srv.URL+"/v1/tenants/acme/keys/key_1", "", nil, map[string]string{"X-Request-Id": "req-e3"})
-	call(t, "GET", srv.URL+"/v1/sandboxes", "", nil, map[string]string{"X-Request-Id": "req-e4"})
+	rawCall(t, "POST", srv.URL+"/v1/sandboxes/sb_e1/runs/run_e1/input", "", nil, map[string]string{"X-Request-Id": "req-e1"})
+	rawCall(t, "GET", srv.URL+"/v1/sandboxes/sb_e2", "", nil, map[string]string{"X-Request-Id": "req-e2"})
+	rawCall(t, "GET", srv.URL+"/v1/tenants/acme/keys/key_1", "", nil, map[string]string{"X-Request-Id": "req-e3"})
+	rawCall(t, "GET", srv.URL+"/v1/sandboxes", "", nil, map[string]string{"X-Request-Id": "req-e4"})
 
 	got := lines(t, &buf)
 	if len(got) != 4 {

@@ -73,7 +73,8 @@ info:
       another page exists (the server fetches one row more than `limit`); its value is opaque and
       keeps working after the anchor row is deleted or stops matching the filter. Event endpoints
       use the numeric event id as cursor.
-    * **Idempotency**: `POST /v1/sandboxes` and `POST .../runs` honour `Idempotency-Key`. The key is
+    * **Idempotency**: `POST /v1/sandboxes`, `POST .../runs`, `POST .../messages` and
+      `POST .../requests/{request_id}` honour `Idempotency-Key`. The key is
       reserved before the request runs: a concurrent repeat gets 409 with `Retry-After: 1`, a repeat
       with a different body gets 422, a repeat after success replays the stored response with
       `Idempotency-Replayed: true` (24h, per tenant and route). A JSON body is compared as sent;
@@ -132,6 +133,12 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     post:
       tags: [sandboxes]
       summary: Create a sandbox and start its first pod
@@ -158,6 +165,12 @@ paths:
         "409": { description: "Idempotency-Key request still in progress (Retry-After)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Idempotency-Key reused with a different body", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -171,6 +184,10 @@ paths:
               schema: { $ref: "#/components/schemas/Sandbox" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     patch:
       tags: [sandboxes]
       summary: Change settings of a sandbox
@@ -187,6 +204,13 @@ paths:
               schema: { $ref: "#/components/schemas/Sandbox" }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [sandboxes]
       summary: Delete a sandbox, its pod and its volume
@@ -198,6 +222,12 @@ paths:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/sleep:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -215,6 +245,14 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Sandbox" }
         "409": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/wake:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -226,6 +264,14 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Sandbox" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/touch:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -233,6 +279,12 @@ paths:
       summary: Record user activity (postpones the idle timer)
       responses:
         "204": { description: Recorded }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/runs:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -250,6 +302,13 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Run" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     post:
       tags: [runs]
       summary: Queue a task for the agent; wakes a sleeping sandbox
@@ -275,6 +334,15 @@ paths:
               schema: { $ref: "#/components/schemas/Run" }
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/KeyReused" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/runs/{run}:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -289,6 +357,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Run" }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/runs/{run}/cancel:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -302,6 +375,12 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Run" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/runs/{run}/input:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -327,6 +406,12 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: "Run already finished, or the sandbox's harness takes no input during a run (text mode)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/messages:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -374,6 +459,16 @@ paths:
                   files: { type: array, items: { type: string }, description: "Workspace paths the attachments were written to" }
         "409": { description: "Sandbox is being deleted", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/KeyReused" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/Timeout" }
+        default: { $ref: "#/components/responses/Error" }
     get:
       tags: [conversation]
       summary: The conversation so far (one page)
@@ -387,6 +482,13 @@ paths:
           description: Turns
           headers: { X-Next-Cursor: { schema: { type: string } } }
           content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Message" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/messages/stream:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -397,6 +499,13 @@ paths:
         - { name: raw, in: query, schema: { type: boolean, default: false } }
       responses:
         "200": { description: "text/event-stream; event = role, id = event id, data = Message; a final `event: error` frame (an Error body) when the log cannot be read: reconnect with Last-Event-ID" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/messages/close:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -406,6 +515,12 @@ paths:
       responses:
         "200": { description: The run being closed, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
         "409": { description: "No run in progress", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/requests/{request_id}:
     parameters: [{ $ref: "#/components/parameters/id" }, { name: request_id, in: path, required: true, schema: { type: string, pattern: "^req_[0-9a-f]{16}$" } }]
     post:
@@ -437,6 +552,14 @@ paths:
         "202": { description: "Handed to the run that waits", content: { application/json: { schema: { type: object, properties: { run_id: { type: string }, request_id: { type: string } } } } } }
         "400": { description: "Not an answer (no option_id or action, both, an unknown action)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "The run that asked has ended, or the sandbox's harness is not ACP", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/KeyReused" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/runs/{run}/close:
     parameters: [{ $ref: "#/components/parameters/id" }, { name: run, in: path, required: true, schema: { type: string } }]
     post:
@@ -444,6 +567,12 @@ paths:
       summary: Close a run's conversation (a queued run is cancelled instead)
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/files:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -470,6 +599,14 @@ paths:
         "404": { description: "No such directory", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "Sandbox asleep and wake=false, or being deleted", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { description: "The pod did not answer in time", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/files/content:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -479,10 +616,18 @@ paths:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: wake, in: query, schema: { type: boolean, default: true } }
       responses:
-        "200": { description: "The file, with its detected Content-Type and X-File-Size" }
+        "200": { description: "The file, with its detected Content-Type and X-File-Size", content: { "*/*": { schema: { type: string, format: binary } } } }
         "404": { $ref: "#/components/responses/Error" }
         "413": { description: "File larger than 16 MiB", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [files]
       summary: Write a workspace file (the request body, up to 16 MiB; parents are created)
@@ -494,6 +639,15 @@ paths:
         "200": { description: Written, content: { application/json: { schema: { type: object, properties: { path: { type: string }, size: { type: integer } } } } } }
         "413": { $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/events:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -521,6 +675,13 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Event" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/preview:
     parameters: [{ $ref: "#/components/parameters/id" }]
     put:
@@ -551,6 +712,14 @@ paths:
             the same name and owner already exposes it. Retrying does not help; remove that
             sandbox's preview (port 0) or use another name.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/preview/ticket:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -581,6 +750,14 @@ paths:
                   ticket: { type: string }
                   redirect: { type: string, format: uri }
         "409": { description: "Sandbox has no preview", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/agents:
     get:
       tags: [catalogue]
@@ -588,6 +765,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/scope" }]
       responses:
         "200": { description: Latest revisions, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/agents/{name}:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -597,6 +779,12 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [catalogue]
       summary: Create or update an AgentDefinition (appends a revision)
@@ -611,12 +799,25 @@ paths:
         "403": { description: "The tenant does not own the policy, or wrote into another scope", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "expected_revision is not the latest", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Invalid document (unknown field, trailing data after the document, unknown environment or policy)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [catalogue]
       summary: Delete an AgentDefinition (its revisions stay as history, marked deleted_at, and can no longer be referenced; existing sandboxes keep their launch; a later PUT continues the numbering)
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/agents/{name}/revisions:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -624,6 +825,12 @@ paths:
       summary: History of an AgentDefinition, oldest first, deleted revisions included
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/environments:
     get:
       tags: [catalogue]
@@ -631,6 +838,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/scope" }]
       responses:
         "200": { description: Latest revisions, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/environments/{name}:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -640,6 +852,12 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [catalogue]
       summary: Create or update an EnvironmentProfile (appends a revision)
@@ -653,12 +871,26 @@ paths:
         "200": { description: New revision, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "409": { description: "expected_revision is not the latest", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Invalid document (unknown field, trailing data, image not in the catalogue for a tenant, non-positive quantity, request above limit, platform variable in env)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [catalogue]
       summary: Delete an EnvironmentProfile (revisions stay as history, marked deleted_at; agents pinned to them stop resolving; a later PUT continues the numbering)
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/environments/{name}/revisions:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -666,6 +898,12 @@ paths:
       summary: History of an EnvironmentProfile, oldest first, deleted revisions included
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/connections:
     get:
       tags: [connections]
@@ -673,6 +911,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/scope" }]
       responses:
         "200": { description: Latest revisions, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/connections/{name}:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -682,6 +925,12 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [connections]
       summary: Create or update a Connection (appends a revision)
@@ -696,12 +945,25 @@ paths:
         "403": { description: "Wrote into another scope", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "expected_revision is not the latest", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Invalid document: unknown field, bad type or host, a credential header carrying a value instead of a secret: reference, a reference the tenant cannot resolve (the value is never echoed)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [connections]
       summary: Delete a Connection (history kept; agents naming it stop validating)
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/connections/{name}/revisions:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -709,6 +971,12 @@ paths:
       summary: History of a Connection, oldest first, deleted revisions included
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/gitrepos:
     get:
       tags: [git]
@@ -725,6 +993,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "503": { description: "Git repositories are disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/gitrepos/{name}:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -736,6 +1006,10 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [git]
       summary: Register or update a GitRepository (appends a revision)
@@ -752,6 +1026,11 @@ paths:
         "403": { description: "Wrote into another scope", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "expected_revision is not the latest", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Invalid document: a URL with user information or a scheme other than https, a ref that is a SHA, a path that leaves the repository, a credential the tenant cannot resolve (the value is never echoed)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [git]
       summary: Delete a GitRepository (history kept; its applies and their revisions stay)
@@ -760,6 +1039,10 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/gitrepos/{name}/revisions:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -770,6 +1053,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/citrusts:
     get:
       tags: [ci]
@@ -786,6 +1072,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "503": { description: "CI trusts are disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/citrusts/{name}:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -797,6 +1085,10 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [ci]
       summary: Register or update a CITrust (appends a revision)
@@ -813,6 +1105,11 @@ paths:
         "403": { description: "Wrote into another scope", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "expected_revision is not the latest", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Invalid document: an issuer that is not an https URL, no audience, no claim, a reserved claim (iss, aud, exp, nbf, iat, jti), a ttl under a minute or over the platform's cap, or the shared scope", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [ci]
       summary: Delete a CITrust (history kept; keys it issued expire on their own)
@@ -821,6 +1118,10 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/citrusts/{name}/revisions:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -831,6 +1132,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/gitrepos/{name}/check:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     post:
@@ -850,6 +1154,8 @@ paths:
         "422": { description: "The credential named by the spec is not available (code `credential`, with the record)", content: { application/json: { schema: { $ref: "#/components/schemas/GitSyncError" } } } }
         "502": { description: "The repository could not be read (code `unreachable`, with the record)", content: { application/json: { schema: { $ref: "#/components/schemas/GitSyncError" } } } }
         "503": { description: "Git repositories are disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/gitrepos/{name}/sync:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     post:
@@ -887,12 +1193,11 @@ paths:
           description: "A bundle is not valid or the files are over the size bounds, nothing of it written (code `invalid_plan`, with the record); the credential is not available (code `credential`, with the record); or `commit` is not a 40-digit SHA (code `invalid`, no record)"
           content:
             application/json:
-              schema:
-                oneOf:
-                  - { $ref: "#/components/schemas/GitSyncError" }
-                  - { $ref: "#/components/schemas/Error" }
+              schema: { $ref: "#/components/schemas/Error" }
         "502": { description: "The repository could not be read: unreachable, credential refused, ref missing, commit not on the ref (code `unreachable`, with the record)", content: { application/json: { schema: { $ref: "#/components/schemas/GitSyncError" } } } }
         "503": { description: "Git repositories are disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/gitrepos/{name}/status:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -904,6 +1209,8 @@ paths:
         "403": { description: "The token is scoped to another tenant (`forbidden`), or a tenant reading a shared repository's status", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { description: "Unknown repository, or never checked nor synced", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "Git repositories are disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /hooks/git/{tenant}/{name}:
     post:
       tags: [git]
@@ -945,6 +1252,7 @@ paths:
         "404": { description: "No such repository, or one without a `webhook_secret`", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { description: "Payload over 2 MiB", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "Git repositories are disabled, or the webhook secret cannot be resolved", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        default: { $ref: "#/components/responses/Error" }
   /v1/auth/ci:
     post:
       tags: [ci]
@@ -978,6 +1286,7 @@ paths:
         "401": { description: "No CITrust accepts the token (unknown issuer, another audience, claims that match no trust, expired, already exchanged, two tenants' trusts matching)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { description: "CI authentication is disabled, or the issuer's keys could not be fetched", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        default: { $ref: "#/components/responses/Error" }
   /v1/bindings:
     get:
       tags: [tenancy]
@@ -985,6 +1294,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/scope" }]
       responses:
         "200": { description: Live bindings, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/bindings/{name}:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -993,6 +1307,12 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [tenancy]
       summary: Admin only. Grant the policy slug {name} to the tenant (?tenant= or the document's tenant), appending a revision
@@ -1007,12 +1327,25 @@ paths:
         "403": { description: "Not the admin", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "expected_revision is not the latest", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "No tenant, unknown policy, negative limit, expiry in the past", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [tenancy]
       summary: Admin only. Revoke the grant now (history kept). Running agents of the tenant under this slug are denied by the gateway and stopped by the reconciler
       responses:
         "204": { description: Revoked }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/bindings/{name}/revisions:
     parameters: [{ $ref: "#/components/parameters/catalogName" }, { $ref: "#/components/parameters/scope" }]
     get:
@@ -1020,6 +1353,12 @@ paths:
       summary: History of a PolicyBinding
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/tenants/{tenant}/settings:
     parameters: [{ name: tenant, in: path, required: true, schema: { type: string } }]
     get:
@@ -1029,6 +1368,12 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [tenancy]
       summary: Admin only. Set the tenant's quota and allowed environments (appends a revision)
@@ -1042,12 +1387,24 @@ paths:
         "200": { description: New revision, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
         "403": { description: "Not the admin", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Negative quota, bad environment reference", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [tenancy]
       summary: Admin only. Return the tenant to the server defaults (history kept)
       responses:
         "204": { description: Reset }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/tenants/{tenant}/settings/revisions:
     parameters: [{ name: tenant, in: path, required: true, schema: { type: string } }]
     get:
@@ -1055,6 +1412,12 @@ paths:
       summary: History of the tenant's settings
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/plan:
     post:
       tags: [apply]
@@ -1089,6 +1452,11 @@ paths:
         "200": { description: The plan, content: { application/json: { schema: { $ref: "#/components/schemas/Plan" } } } }
         "400": { description: "Unparsable input (unknown field, trailing data)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: "Another tenant's scope", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/apply:
     post:
       tags: [apply]
@@ -1142,6 +1510,13 @@ paths:
         "200": { description: "The apply (status done, failed, conflict or running when another replica holds it)", content: { application/json: { schema: { $ref: "#/components/schemas/Apply" } } } }
         "409": { description: "Plan does not match the state, or the key was used for another bundle (the existing apply is included)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "The bundle is not valid; the plan is included", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/applies:
     get:
       tags: [apply]
@@ -1149,6 +1524,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/scope" }]
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Apply" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/applies/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     get:
@@ -1157,6 +1537,11 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Apply" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/applies/{id}/resume:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     post:
@@ -1166,6 +1551,12 @@ paths:
         "200": { description: The apply, content: { application/json: { schema: { $ref: "#/components/schemas/Apply" } } } }
         "403": { description: "A tenant cannot resume the admin's apply", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Invalid" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/drift:
     get:
       tags: [apply]
@@ -1180,6 +1571,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/scope" }]
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Drift" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/rollback:
     post:
       tags: [apply]
@@ -1215,6 +1611,11 @@ paths:
         "404": { description: "Unknown apply, item or revision", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "The state moved since the plan", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "invalid_plan (a document no longer validates under the caller's rights) or nothing_to_roll_back; the rollback is included", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/credentials:
     get:
       tags: [tenancy]
@@ -1231,6 +1632,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/credentials/{name}:
     parameters:
       - { name: name, in: path, required: true, schema: { type: string } }
@@ -1244,6 +1647,8 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
     put:
       tags: [tenancy]
       summary: Add or replace the credential (the value goes in here and never comes out)
@@ -1267,6 +1672,8 @@ paths:
         "413": { description: "The body is over its limit (code `too_large`): 6 × 65536 + 1024 bytes of JSON, room for a value of 65536 bytes however it is escaped", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "Bad name or empty / oversized value", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [tenancy]
       summary: Remove the credential
@@ -1281,6 +1688,8 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/oauth-credentials:
     get:
       tags: [tenancy]
@@ -1300,6 +1709,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/oauth-credentials/{name}:
     parameters:
       - { name: name, in: path, required: true, schema: { type: string } }
@@ -1314,6 +1725,8 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [tenancy]
       summary: Forget the sign-in
@@ -1324,6 +1737,8 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/oauth-credentials/{name}/login:
     parameters:
       - { name: name, in: path, required: true, schema: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" } }
@@ -1355,6 +1770,9 @@ paths:
         "422": { description: "Bad name (letters, digits, '_' or '-'), unknown provider, or a plain credential holds the name", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "502": { description: "The provider refused or failed to issue a user code", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { $ref: "#/components/responses/CredentialsDisabled" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/tenants/{tenant}/keys:
     parameters: [{ name: tenant, in: path, required: true, schema: { type: string } }]
     get:
@@ -1366,6 +1784,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "503": { $ref: "#/components/responses/KeysDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
     post:
       tags: [tenancy]
       summary: Issue a key for the tenant (the secret is in this response only)
@@ -1391,6 +1811,10 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "422": { description: "Bad name or ttl", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { $ref: "#/components/responses/KeysDisabled" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/tenants/{tenant}/keys/{id}:
     parameters:
       - { name: tenant, in: path, required: true, schema: { type: string } }
@@ -1404,6 +1828,8 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/KeysDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [tenancy]
       summary: Revoke the key now
@@ -1414,6 +1840,8 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/KeysDisabled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/tenants/{tenant}/keys/{id}/rotate:
     parameters:
       - { name: tenant, in: path, required: true, schema: { type: string } }
@@ -1453,6 +1881,10 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/KeysDisabled" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/whoami:
     get:
       tags: [sandboxes]
@@ -1469,6 +1901,10 @@ paths:
                   tenant: { type: string, description: "Empty for the admin" }
                   subject: { type: string, description: "admin-token, tenant-token, or the OIDC subject" }
                   expires: { type: string, format: date-time, description: "OIDC tokens: when the credential expires (zero time for static tokens)" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/version:
     get:
       tags: [rollouts]
@@ -1496,6 +1932,10 @@ paths:
                     type: object
                     additionalProperties: { type: string }
                     description: "Current environment version per policy slug; compare with a sandbox's env_version to see drift"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/rollouts:
     post:
       tags: [rollouts]
@@ -1561,11 +2001,17 @@ paths:
                         resume_id: { type: string, description: "forced: the run that continues it" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /openapi.yaml:
     get:
       security: []
       summary: This specification
-      responses: { "200": { description: OpenAPI 3.1 YAML } }
+      responses: { "200": { description: OpenAPI 3.1 YAML, content: { application/yaml: { schema: { type: string } } } } }
   /docs:
     get:
       security: []
@@ -1583,6 +2029,10 @@ paths:
               schema:
                 type: array
                 items: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/usage:
     get:
       tags: [accounting]
@@ -1610,6 +2060,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UsageReport" }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/trace:
     get:
       tags: [accounting]
@@ -1649,19 +2104,24 @@ paths:
             text/event-stream:
               schema: { type: string }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ScopeForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /healthz:
     get:
       security: []
       summary: Liveness
       responses:
-        "200": { description: OK }
+        "200": { description: OK, content: { text/plain: { schema: { type: string } } } }
   /readyz:
     get:
       security: []
       summary: Readiness (the store answers)
       responses:
-        "200": { description: Ready }
-        "503": { description: "The store does not answer: this replica takes no traffic" }
+        "200": { description: Ready, content: { text/plain: { schema: { type: string } } } }
+        "503": { description: "The store does not answer: this replica takes no traffic (`unavailable`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /agent/runs/next:
     get:
@@ -1687,6 +2147,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Run" }
         "204": { description: Nothing queued within `wait` }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/runs/{run}/events:
     parameters: [{ name: run, in: path, required: true, schema: { type: string } }]
     post:
@@ -1733,6 +2195,10 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "422": { description: "X-Batch-Id was already used for a different body (nothing is stored)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "The write failed, or its acknowledgement was lost: the batch may or may not be stored. Send it again with the same X-Batch-Id", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/runs/{run}/input:
     parameters: [{ name: run, in: path, required: true, schema: { type: string } }]
     get:
@@ -1756,6 +2222,10 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Event" }
         "409": { description: "X-Run-Attempt names an attempt the run was handed out past: this attempt must stop", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/runs/{run}/finish:
     parameters: [{ name: run, in: path, required: true, schema: { type: string } }]
     post:
@@ -1785,6 +2255,9 @@ paths:
         "400": { description: "The body is not one JSON object with these fields (nothing is recorded)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "X-Run-Attempt names an attempt the run was handed out past (nothing is recorded)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/fs/requests:
     get:
       tags: [agent]
@@ -1806,6 +2279,8 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Event" }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/fs/results:
     post:
       tags: [agent]
@@ -1825,6 +2300,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/blobs:
     post:
       tags: [agent]
@@ -1846,6 +2322,9 @@ paths:
                   name: { type: string, description: "Blob name to put in the FSResult" }
                   size: { type: integer }
         "413": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/blobs/{name}:
     parameters:
       - { name: name, in: path, required: true, schema: { type: string }, description: "Blob name from an FSRequest (may contain slashes)" }
@@ -1860,6 +2339,8 @@ paths:
             application/octet-stream:
               schema: { type: string, format: binary }
         "404": { description: "No such blob, or one of another sandbox", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
 
   /bootstrap:
     post:
@@ -1898,6 +2379,8 @@ paths:
         "400": { description: "The CSR is malformed, or the pod's labels do not match its sandbox (slug, tenant): not retried", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { $ref: "#/components/responses/Error" }
         "503": { description: "The platform could not complete the issuance on its side (the database did not answer): retry the same request", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        default: { $ref: "#/components/responses/Error" }
   /authz:
     get:
       tags: [gateway]
@@ -1909,14 +2392,16 @@ paths:
         onto the upstream request by Caddy. 403 otherwise.
       responses:
         "200": { description: Allowed }
-        "403": { description: Denied }
+        "403": { description: "Denied; the text says by what, for the proxy to hand to the agent", content: { text/plain: { schema: { type: string } } } }
+        "502": { description: "Allowed, but the credential the rule names could not be resolved", content: { text/plain: { schema: { type: string } } } }
     post:
       tags: [gateway]
       security: []
       summary: Caddy forward_auth hook (same as GET; Caddy may forward with the original method's body)
       responses:
         "200": { description: Allowed }
-        "403": { description: Denied }
+        "403": { description: "Denied; the text says by what, for the proxy to hand to the agent", content: { text/plain: { schema: { type: string } } } }
+        "502": { description: "Allowed, but the credential the rule names could not be resolved", content: { text/plain: { schema: { type: string } } } }
   /crl.pem:
     get:
       tags: [gateway]
@@ -1928,6 +2413,7 @@ paths:
           content:
             application/x-pem-file:
               schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
@@ -1979,12 +2465,45 @@ components:
         409 while the first request is still running, 422 if the body differs.
   responses:
     Error:
-      description: Error
+      description: "Any other failure, a 500 (`internal`) first of all: the same body as every error"
       headers:
         X-Request-Id: { schema: { type: string } }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    BadRequest:
+      description: "A malformed parameter or body: nothing was done (`bad_request`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    SandboxForbidden:
+      description: "The sandbox belongs to another tenant, or the caller's tenant does not own what the call needs, such as the policy slug (`forbidden`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    CertificateRefused:
+      description: "No client certificate of a live agent identity came with the call, or it asks for what is another sandbox's (`forbidden`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: "What the path (or a reference in the body) names does not exist, or is not the caller's to know of (`not_found`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: "The state does not allow it now, or it changed meanwhile (`conflict`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooLarge:
+      description: "The body, or a file, is over its limit (`too_large`; see Request bodies)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Invalid:
+      description: "Understood and refused by validation (`invalid`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    KeyReused:
+      description: "The Idempotency-Key was already used with a different body (`invalid`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Upstream:
+      description: "The cluster or the pod refused or failed (`upstream_failed`): retry later"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Timeout:
+      description: "The pod did not answer in time (`timeout`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unavailable:
+      description: "The feature is not enabled on this server, or the identity provider could not be asked about the token (`unavailable`)"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unauthorized:
       description: "No bearer token, or one that is unknown, revoked or expired (`bad token`); every authenticated route answers it, and 429 (`rate_limited`, see RateLimited) once an address has failed too often. A JWT the identity provider could not be asked about (its discovery or keys do not answer) is 503 `unavailable` instead, and spends nothing of the address's budget"
       content:
@@ -2065,6 +2584,7 @@ components:
         wake_on_preview: { type: boolean }
         status: { type: string, enum: [creating, waking, running, stopping, sleeping, deleting, error] }
         ip: { type: string }
+        admin_grant: { type: boolean, description: "The admin created this sandbox for a policy slug its tenant does not own" }
         instance: { type: integer, description: "Current identity number; grows on every wake" }
         pod_name: { type: string }
         agent_version: { type: string, description: "Agent image the current (or last) pod runs" }
@@ -2151,7 +2671,7 @@ components:
       type: object
       description: One revision of a catalogue resource
       properties:
-        kind: { type: string, enum: [AgentDefinition, EnvironmentProfile, Connection, PolicyBinding, TenantSettings, GitRepository] }
+        kind: { type: string, enum: [AgentDefinition, EnvironmentProfile, Connection, PolicyBinding, TenantSettings, GitRepository, CITrust] }
         tenant: { type: string, description: "Empty for shared items; the grantee for a PolicyBinding; the tenant for TenantSettings" }
         name: { type: string }
         revision: { type: integer }
@@ -2261,6 +2781,7 @@ components:
     GitSyncError:
       type: object
       description: A check or sync that did not succeed, with the record (not on a 500, which carries no record)
+      required: [error, code]
       properties:
         error: { type: string }
         code: { type: string, enum: [unreachable, credential, invalid_plan, stopped, internal] }
@@ -2650,6 +3171,7 @@ components:
         source: { $ref: "#/components/schemas/Source" }
         lease_owner: { type: string }
         lease_until: { type: string, format: date-time }
+        attempt: { type: integer, format: int64, description: "Lease takeovers: a replica that lost the lease cannot write under an earlier one" }
         version: { type: integer }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
