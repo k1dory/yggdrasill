@@ -328,6 +328,7 @@ paths:
               required: [task]
               properties:
                 task: { type: string, description: Task text handed to the harness }
+                model: { type: string, description: "One of `GET /v1/sandboxes/{id}/models`; anything else is a 400. Absent: the profile's own model" }
       responses:
         "202":
           description: Queued
@@ -445,12 +446,14 @@ paths:
               properties:
                 text: { type: string }
                 attachments: { type: array, items: { type: string }, description: "Workspace paths (relative to /workspace)" }
+                model: { type: string, description: "One of `GET /v1/sandboxes/{id}/models`; anything else is a 400. Absent: the profile's own model, whatever the message before asked for" }
           multipart/form-data:
             schema:
               type: object
               properties:
                 text: { type: string }
                 file: { type: array, items: { type: string, format: binary } }
+                model: { type: string, description: As in the JSON body }
       responses:
         "202":
           description: Accepted
@@ -489,6 +492,31 @@ paths:
           headers: { X-Next-Cursor: { schema: { type: string } } }
           content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Message" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/models:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [conversation]
+      summary: The models a message or a run may ask for
+      description: |
+        The profile's model and the others it allows (`spec.model`), as they were when the sandbox
+        was created. Empty when the profile names no model: the harness's own configuration decides.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [default, models]
+                properties:
+                  default: { type: string, description: "Used when none is asked for; empty: the harness's own" }
+                  models: { type: array, items: { type: string }, description: "`default` first" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2171,6 +2199,13 @@ paths:
         - name: wait
           in: query
           schema: { type: string, default: 30s }
+        - name: X-Runner-Can
+          in: header
+          schema: { type: string, enum: [switch-model] }
+          description: |
+            What the runner's release can do. `switch-model`: it starts a run on its `requested_model`
+            and puts an ACP agent on the `model` of an `input` event. Without it a run that asks for a
+            model fails at once with an `acp.model` line instead of being answered by another model.
       responses:
         "200":
           description: A run, now marked running
@@ -2706,6 +2741,8 @@ components:
         status: { type: string, enum: [queued, running, done, failed, cancelled] }
         exit_code: { type: integer }
         usage: { $ref: "#/components/schemas/Usage" }
+        usage_by_model: { type: array, items: { $ref: "#/components/schemas/Usage" }, description: "`usage` split by model, when the run used more than one; `usage.model` is then the last one" }
+        requested_model: { type: string, description: "The model the run was asked to start on; absent: the profile's own" }
         agent_version: { type: string, description: "Agent image that executed the run" }
         agent_ref: { type: string, description: "Catalogue revisions the run executed under, fixed when it was claimed" }
         agent_revision: { type: integer }
@@ -2746,6 +2783,7 @@ components:
         harness_tool_io: { type: string, description: "What is kept of tool calls' arguments and results (off, input, full); exported as HARNESS_TOOL_IO" }
         harness_instructions: { type: string, description: "acp: how the agent gets the instructions (empty, file, env:NAME); exported as HARNESS_INSTRUCTIONS" }
         model: { type: string, description: "Exported as SANDBOX_MODEL and ANTHROPIC_MODEL" }
+        allowed_models: { type: array, items: { type: string }, description: "What a message or a run may ask for besides model" }
         instructions: { type: string, description: "Exported as SANDBOX_INSTRUCTIONS" }
         env: { type: object, additionalProperties: { type: string } }
         harness_files: { type: object, additionalProperties: { type: string }, description: "The profile's harness files (path relative to the agent's home → content); exported to the pod as SANDBOX_HARNESS_FILES" }
@@ -3013,6 +3051,7 @@ components:
           additionalProperties: false
           properties:
             name: { type: string, description: "Exported by the platform as SANDBOX_MODEL and ANTHROPIC_MODEL" }
+            allowed: { type: array, maxItems: 64, items: { type: string }, description: "The models a message or a run may ask for besides name (which is required with it). Absent: name alone. Applies to sandboxes created from this revision on" }
             env: { type: object, additionalProperties: { type: string }, description: "Client settings such as ANTHROPIC_BASE_URL; platform names are refused" }
         resources:
           type: object
@@ -3199,8 +3238,9 @@ components:
         role: { type: string, enum: [user, assistant, tool, tool_update, system, request, resolved, commands, log], description: "tool_update: progress or the result of a tool call, only with tools=full; request: the agent asks the person something (answer: POST /requests/{request_id}); resolved: how a request was answered; commands: the slash commands the agent offers now" }
         text: { type: string }
         at: { type: string, format: date-time }
+        model: { type: string, description: "On a user turn: the model it asked for; absent: the profile's own" }
         message_key: { type: string, description: "On an assistant turn whose text was streamed while it was written (MessagePartial): the turn replaces the draft with this key" }
-        data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued, or acp.undelivered {outcome, messages, text}: turns (their ids) the agent did not get (unprocessed) or may not have (unconfirmed); with tools=full on a tool or tool_update turn {type: acp.tool_call | acp.tool_update, tool_call_id, title, kind, status, input, output, locations[{path, line}], input_truncated, output_truncated, diffs[]}, or {type: tools, calls[]} when one line carries several; docs/chat-and-files.md" }
+        data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued, or acp.undelivered {outcome, messages, text}: turns (their ids) the agent did not get (unprocessed) or may not have (unconfirmed), or acp.model {model, outcome, error, messages, text}: the agent changed its model (selected) or could not (refused: these turns, or the run's own task, were not processed); with tools=full on a tool or tool_update turn {type: acp.tool_call | acp.tool_update, tool_call_id, title, kind, status, input, output, locations[{path, line}], input_truncated, output_truncated, diffs[]}, or {type: tools, calls[]} when one line carries several; docs/chat-and-files.md" }
     MessagePartial:
       type: object
       description: |
@@ -3313,6 +3353,7 @@ components:
         run_id: { type: string }
         type: { type: string, enum: [status, run.queued, run.started, run.output, run.finished, run.cancel, run.close, input, reply, fs.request, fs.result, egress.allow, egress.deny, rollout] }
         data: { type: string, description: "status: new status; run.started: agent version; run.finished: final run status; reply: the answer to a request of the agent (JSON); fs.request: FSRequest JSON; fs.result: FSResult JSON; egress.*: Egress JSON; rollout: {from, to, mode, run_id, resume_id}" }
+        model: { type: string, description: "input: the model the message asked for; absent: the profile's own" }
         at: { type: string, format: date-time }
     UsageTotals:
       type: object

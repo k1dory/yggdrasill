@@ -314,6 +314,7 @@ func cloneSandbox(s *model.Sandbox) *model.Sandbox {
 		l.Env = maps.Clone(s.Launch.Env)
 		l.HarnessFiles = maps.Clone(s.Launch.HarnessFiles)
 		l.MCPServers = slices.Clone(s.Launch.MCPServers)
+		l.AllowedModels = slices.Clone(s.Launch.AllowedModels)
 		c.Launch = &l
 	}
 	c.ExpiresAt = cloneTime(s.ExpiresAt)
@@ -485,9 +486,9 @@ func (m *Memory) RecordRunUsage(_ context.Context, id string, u model.Usage, tot
 		return ErrConflict
 	}
 	if total {
-		r.Usage = u
+		r.SetUsage(u)
 	} else {
-		r.Usage.Add(u)
+		r.AddUsage(u)
 	}
 	return nil
 }
@@ -566,6 +567,7 @@ func (m *Memory) ClaimRun(_ context.Context, runID string, startedAt time.Time, 
 	}
 	r.AgentVersion, r.AgentRef, r.AgentRevision = stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision
 	r.EnvironmentRef, r.EnvironmentRevision = stamp.EnvironmentRef, stamp.EnvironmentRevision
+	r.SwitchesModel = stamp.SwitchesModel
 	return cloneRun(r), nil
 }
 
@@ -1938,12 +1940,8 @@ func (m *Memory) AppendRunOutput(_ context.Context, b *OutputBatch) (*OutputResu
 		m.appendEventLocked(e)
 		res.Events = append(res.Events, e)
 	}
-	if u, replace, ok := batchUsage(rest); ok && r.Status != model.RunDone && r.Status != model.RunFailed {
-		if replace {
-			r.Usage = u
-		} else {
-			r.Usage.Add(u)
-		}
+	if us, replace := batchUsage(rest); len(us) > 0 && r.Status != model.RunDone && r.Status != model.RunFailed {
+		addUsage(r, us, replace)
 	}
 	if s := batchSession(rest); s != "" {
 		r.Session = s
@@ -1997,16 +1995,18 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 		next, evs := s.Leave(cloneRun(r), m.inputNotTakenLocked(r))
 		s.Next, s.Events = next, append(slices.Clone(s.Events), evs...)
 	}
-	if s.Next != nil && m.runs[s.Next.ID] != nil {
-		return nil, fmt.Errorf("queue the run after %s: run %s exists", s.RunID, s.Next.ID)
+	for _, next := range s.Next {
+		if m.runs[next.ID] != nil {
+			return nil, fmt.Errorf("queue the run after %s: run %s exists", s.RunID, next.ID)
+		}
 	}
 	undo := m.undoFor(r, "")
-	if s.Next != nil {
-		m.runs[s.Next.ID] = newRun(s.Next)
+	for _, next := range s.Next {
+		m.runs[next.ID] = newRun(next)
 	}
 	r.Status, r.ExitCode, r.FinishedAt = s.To, s.ExitCode, &s.FinishedAt
 	if s.Usage != nil {
-		r.Usage = *s.Usage
+		r.SetUsage(*s.Usage)
 	}
 	for _, e := range s.Events {
 		if e.Tenant == "" && e.Slug == "" {
@@ -2016,8 +2016,8 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 	}
 	if err := faultAt(m, FaultSettle); err != nil {
 		undo.rollback()
-		if s.Next != nil {
-			delete(m.runs, s.Next.ID)
+		for _, next := range s.Next {
+			delete(m.runs, next.ID)
 		}
 		for _, e := range s.Events {
 			e.ID = 0
@@ -2069,6 +2069,7 @@ func (m *Memory) ClaimRunFor(_ context.Context, sandboxID, runID string, started
 	}
 	r.AgentVersion, r.AgentRef, r.AgentRevision = stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision
 	r.EnvironmentRef, r.EnvironmentRevision = stamp.EnvironmentRef, stamp.EnvironmentRevision
+	r.SwitchesModel = stamp.SwitchesModel
 	start := &model.Event{SandboxID: sandboxID, Tenant: r.Tenant, Slug: r.Slug, RunID: r.ID, Type: model.EventRunStart, Data: r.AgentVersion}
 	m.appendEventLocked(start)
 	return cloneRun(r), start, nil

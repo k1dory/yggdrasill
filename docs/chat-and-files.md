@@ -159,6 +159,17 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   (OpenCode's `anthropic/claude-…`) or an option of that name. An agent without such an option,
   or without that model, is told nothing and the run says so; its own configuration decides
   (`ANTHROPIC_MODEL`, Codex's `model`).
+- **Model per message.** `model.allowed` in the profile lists what a message or a run may ask for with
+  `model`, besides `model.name`; `GET /v1/sandboxes/{id}/models` shows it. Without `model` a message
+  is for the profile's own one, whatever the message before asked for. The runner changes the model
+  between two turns (`session/set_config_option`); a message for another model never joins the turn in
+  progress. The conversation gets an `acp.model` system turn: `selected`, or `refused` when the agent
+  does not offer the model or declines; what asked for it is then not processed, never answered by
+  another model. Other harnesses have one model per run: a message for another one is the next run
+  (`requested_model`), started with it in `SANDBOX_MODEL` and `ANTHROPIC_MODEL`. The runner cannot
+  check that such a command uses them, so `allowed` is for commands that do. The list is not
+  enforced at the gateway: an agent may still call another model its policy lets it reach. A run's
+  `usage_by_model` splits its usage when there was more than one.
 - **Authentication.** An agent that refuses `session/new` with "Authentication required" names
   its methods in `initialize` (`authMethods`); `auth_method` makes the runner `authenticate`
   with one of them before the session (codex-acp: `api-key`, with the key in the environment).

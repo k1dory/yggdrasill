@@ -3,6 +3,7 @@ package model
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -68,8 +69,10 @@ type Launch struct {
 	HarnessToolIO string `json:"harness_tool_io,omitempty"`
 	// HarnessInstructions is how an "acp" harness gets the instructions: "", file or env:NAME.
 	HarnessInstructions string `json:"harness_instructions,omitempty"`
-	Model               string `json:"model,omitempty"`        // exported as SANDBOX_MODEL and ANTHROPIC_MODEL
-	Instructions        string `json:"instructions,omitempty"` // exported as SANDBOX_INSTRUCTIONS
+	Model               string `json:"model,omitempty"` // exported as SANDBOX_MODEL and ANTHROPIC_MODEL
+	// AllowedModels are the models a message or a run may ask for besides Model.
+	AllowedModels []string `json:"allowed_models,omitempty"`
+	Instructions  string   `json:"instructions,omitempty"` // exported as SANDBOX_INSTRUCTIONS
 	// Env is the profile's own variables for the agent container. They never reach the init
 	// containers and never shadow a platform variable (see PlatformEnv).
 	Env map[string]string `json:"env,omitempty"`
@@ -375,6 +378,10 @@ type Run struct {
 	Status    RunStatus `json:"status"`
 	ExitCode  int       `json:"exit_code"`
 	Usage     Usage     `json:"usage"`
+	// UsageByModel is Usage split by model, when the run used more than one (AddUsage).
+	UsageByModel []Usage `json:"usage_by_model,omitempty"`
+	// RequestedModel is the model the run was asked to start on; "": the profile's.
+	RequestedModel string `json:"requested_model,omitempty"`
 	// AgentVersion is the agent image that executed the run (set when the run is claimed), and
 	// the catalogue revisions the sandbox was running under at that moment. They never change
 	// afterwards: a definition updated mid-run does not touch the run.
@@ -405,7 +412,35 @@ type Run struct {
 	// was recorded), InputTaken the last one its harness took, as the runner says (nil: it does not).
 	InputOffered *int64 `json:"-"`
 	InputTaken   *int64 `json:"-"`
+	// SwitchesModel: the run's runner said it takes a message that asks for another model.
+	SwitchesModel bool `json:"-"`
 }
+
+// AddUsage accumulates another usage record, also by model. One that names no model is of the model
+// before it.
+func (r *Run) AddUsage(u Usage) {
+	parts := slices.Clone(r.UsageByModel)
+	if len(parts) == 0 && !r.Usage.IsZero() {
+		parts = []Usage{r.Usage}
+	}
+	if u.Model == "" {
+		u.Model = r.Usage.Model
+	}
+	r.Usage.Add(u)
+	i := slices.IndexFunc(parts, func(p Usage) bool { return p.Model == u.Model || p.Model == "" })
+	if i < 0 {
+		parts = append(parts, u)
+	} else {
+		parts[i].Add(u)
+	}
+	r.UsageByModel = nil
+	if len(parts) > 1 {
+		r.UsageByModel = parts
+	}
+}
+
+// SetUsage replaces what was recorded with the total u.
+func (r *Run) SetUsage(u Usage) { r.Usage, r.UsageByModel = u, nil }
 
 // Run modes (Mode): how the run relates to the conversation.
 const (
@@ -432,6 +467,8 @@ type Message struct {
 	// MessageKey is the key under which the text of an assistant turn was streamed while it was
 	// written (MessagePartial): the turn replaces that draft.
 	MessageKey string `json:"message_key,omitempty"`
+	// Model is the model a user turn asked for ("": the profile's).
+	Model string `json:"model,omitempty"`
 }
 
 // MessagePartial is the data of an `event: partial` frame of messages/stream: Text continues the
@@ -665,6 +702,7 @@ type Event struct {
 	Type      string    `json:"type"`
 	Data      string    `json:"data,omitempty"`
 	At        time.Time `json:"at"`
+	Model     string    `json:"model,omitempty"` // input: the model the message asked for; "": the profile's
 }
 
 // Egress is the payload of an egress.* event: one request the agent made through the gateway.

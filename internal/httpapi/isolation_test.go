@@ -53,6 +53,7 @@ var attempts = map[string][]attempt{
 	"POST /v1/sandboxes/{id}/runs/{run}/input":      {{"/v1/sandboxes/{sb}/runs/{run}/input", map[string]any{"text": "x"}, 403}, {"/v1/sandboxes/{own}/runs/{run}/input", map[string]any{"text": "x"}, 404}},
 	"POST /v1/sandboxes/{id}/runs/{run}/close":      {{"/v1/sandboxes/{sb}/runs/{run}/close", nil, 403}, {"/v1/sandboxes/{own}/runs/{run}/close", nil, 404}},
 	"POST /v1/sandboxes/{id}/messages":              {{"/v1/sandboxes/{sb}/messages", map[string]any{"text": "x"}, 403}},
+	"GET /v1/sandboxes/{id}/models":                 {{"/v1/sandboxes/{sb}/models", nil, 403}},
 	"GET /v1/sandboxes/{id}/messages":               {{"/v1/sandboxes/{sb}/messages", nil, 403}},
 	"GET /v1/sandboxes/{id}/messages/stream":        {{"/v1/sandboxes/{sb}/messages/stream", nil, 403}},
 	"POST /v1/sandboxes/{id}/messages/close":        {{"/v1/sandboxes/{sb}/messages/close", nil, 403}},

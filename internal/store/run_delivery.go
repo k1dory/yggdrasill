@@ -126,13 +126,13 @@ type Settle struct {
 	Usage      *model.Usage
 	Attempt    int // > 0: only while the run is at this attempt
 	Events     []*model.Event
-	// Next, when set, is a run queued in the same transaction, only when RunID moved: what the
-	// settled run left for the next one. Its run.queued is one of Events.
-	Next *model.Run
+	// Next are runs queued in the same transaction, only when RunID moved: what the settled run
+	// left for the next ones. Their run.queued are among Events.
+	Next []*model.Run
 	// Leave, when set, decides Next and the events that follow Events from the run and its input
 	// past InputTaken, read in the same transaction: no message can reach the run, or its runner,
 	// after that. It must not use the store.
-	Leave func(r *model.Run, input []*model.Event) (next *model.Run, events []*model.Event)
+	Leave func(r *model.Run, input []*model.Event) (next []*model.Run, events []*model.Event)
 	// Sandbox, when set: only while the run's sandbox is still in this status (and at this
 	// revision, unless 0; ErrFenced otherwise), checked in the same transaction and held against a concurrent
 	// change of the sandbox until the commit. A stop cancels the run of the pod it stopped,
@@ -165,21 +165,29 @@ func outputChain(lines []OutputLine) []string {
 	return out
 }
 
-// batchUsage folds the usage of a batch's lines into one write with the effect of applying them
-// in order: replace when a total appears (and add what follows it), add otherwise.
-func batchUsage(lines []OutputLine) (u model.Usage, replace, any bool) {
+// batchUsage is the usage a batch's lines carry, in order; replace: a total among them replaces what
+// was recorded before, and the records start with the last one.
+func batchUsage(lines []OutputLine) (us []model.Usage, replace bool) {
 	for _, l := range lines {
 		if l.Usage == nil {
 			continue
 		}
-		any = true
 		if l.UsageTotal {
-			u, replace = *l.Usage, true
-			continue
+			us, replace = nil, true
 		}
-		u.Add(*l.Usage)
+		us = append(us, *l.Usage)
 	}
-	return u, replace, any
+	return us, replace
+}
+
+func addUsage(r *model.Run, us []model.Usage, replace bool) {
+	if replace {
+		r.SetUsage(us[0])
+		us = us[1:]
+	}
+	for _, u := range us {
+		r.AddUsage(u)
+	}
 }
 
 // batchSession is the last session a batch names ("" when none).

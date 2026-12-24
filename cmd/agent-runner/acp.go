@@ -481,6 +481,7 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	st = configureACPSession(func() (context.Context, context.CancelFunc) { return call(setup) }, conn, s.id, st, acpSettings{mode: os.Getenv("HARNESS_MODE"), model: os.Getenv("SANDBOX_MODEL"),
 		thoughtLevel: os.Getenv("HARNESS_THOUGHT_LEVEL")}, notice)
 	cl.setModel(selectedModel(st.Options))
+	cl.setOptions(st.Options)
 	return s, true
 }
 
@@ -543,10 +544,19 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 	if sess.instructions {
 		instructions = "" // the session's system prompt has them
 	}
+	models := &modelSwitch{conn: conn, cl: cl, sid: sessionID, emit: emit, notice: notice, call: func() (context.Context, context.CancelFunc) {
+		cctx, cancel := context.WithTimeout(ctx, acpSetupTimeout())
+		release := cl.guard(cctx)
+		return cctx, func() { release(); cancel() }
+	}}
+	if !models.to(run.RequestedModel, nil) {
+		return 1
+	}
 	prompt := firstPrompt(run, sess.fresh, instructions, cl.resumePrompt, cl.isCommand)
 	turnTimeout := acpTurnTimeout()
 	for {
 		cl.takeRefusal() // one of an earlier turn says nothing about this one
+		inputs.turnFor(models.now)
 		inputs.setTurn(true)
 		turnCtx, endTurn := context.WithTimeout(ctx, turnTimeout)
 		release := cl.guard(turnCtx)
@@ -584,14 +594,17 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 			return 1
 		}
 		chat.turnEnded()
-		next, ok := inputs.next(ctx)
+		next, ok := inputs.nextMessage(ctx)
+		for ok && !models.to(next.model, next.ids()) {
+			next, ok = inputs.nextMessage(ctx) // not processed: said in the conversation
+		}
 		if !ok {
 			closeACPSession(conn, cl, sess, notice)
 			return 0
 		}
 		// A message that waited for this turn is a new turn: the idle clock stops until it ends.
 		chat.sent()
-		prompt = escapeACPPrompt(next, cl.isCommand)
+		prompt = escapeACPPrompt(next.text, cl.isCommand)
 	}
 }
 
@@ -746,21 +759,35 @@ func acpMCPServers(raw string, http bool) (servers []acp.McpServer, skipped int)
 // to end and become the next prompts, in order.
 type promptQueue struct {
 	mu     sync.Mutex
-	queue  []string
+	queue  []promptMessage
 	closed bool
 	wake   chan struct{}
-	inTurn bool // a prompt is in flight
+	inTurn bool   // a prompt is in flight
+	model  string // the model the turn was asked for: a message for another one does not join it
 	// steer, when set, offers a message that arrives during a turn to that turn; true: it was
 	// taken and does not wait. It runs on a worker of its own, never on the sender's goroutine:
 	// the sender (forwardInput) must stay free to take a cancel or a close.
 	steer     func(text string) bool
-	steering  []string // messages waiting for the worker, in order
-	steerBusy bool     // the worker is running
-	steerHeld bool     // the worker holds a message neither taken by the turn nor queued yet
+	steering  []promptMessage // messages waiting for the worker, in order
+	steerBusy bool            // the worker is running
+	steerHeld bool            // the worker holds a message neither taken by the turn nor queued yet
 	// onReply takes a person's answer to a request of the agent (a reply input event).
 	onReply func(data string)
 	// onClose runs when the input closes: what waits on a person is given up.
 	onClose func()
+}
+
+// promptMessage is one message: the id of its event (0: none), its text and the model it asks for.
+type promptMessage struct {
+	id          int64
+	text, model string
+}
+
+func (m promptMessage) ids() []int64 {
+	if m.id == 0 {
+		return nil
+	}
+	return []int64{m.id}
 }
 
 // setSteer sets the steering function (once the session is open).
@@ -787,24 +814,35 @@ func (q *promptQueue) setTurn(v bool) {
 	q.mu.Unlock()
 }
 
+// turnFor records the model the next turn was asked for.
+func (q *promptQueue) turnFor(requested string) {
+	q.mu.Lock()
+	q.model = requested
+	q.mu.Unlock()
+}
+
 // Send takes a message and returns at once. During a turn (and behind messages still being
 // steered) it goes to the steering worker; otherwise, or when the worker cannot place it in the
 // turn, it waits for the next prompt. Order is kept either way.
-func (q *promptQueue) Send(text string) error {
+func (q *promptQueue) Send(text string) error { return q.SendMessage(promptMessage{text: text}) }
+
+// SendMessage is Send for a message that asks for a model: one for another model than the turn's
+// waits for the turn to end.
+func (q *promptQueue) SendMessage(m promptMessage) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return errors.New("conversation closed")
 	}
 	if q.steer != nil && (q.steerBusy || q.inTurn && len(q.queue) == 0) {
-		q.steering = append(q.steering, text)
+		q.steering = append(q.steering, m)
 		if !q.steerBusy {
 			q.steerBusy = true
 			go q.steerAll()
 		}
 		return nil
 	}
-	q.queue = append(q.queue, text)
+	q.queue = append(q.queue, m)
 	q.signal()
 	return nil
 }
@@ -822,12 +860,12 @@ func (q *promptQueue) steerAll() {
 			q.mu.Unlock()
 			return
 		}
-		text := q.steering[0]
+		m := q.steering[0]
 		q.steering = q.steering[1:]
 		q.steerHeld = true
-		inTurn := q.inTurn
+		inTurn := q.inTurn && m.model == q.model
 		q.mu.Unlock()
-		taken := !failed && inTurn && q.steer(text)
+		taken := !failed && inTurn && q.steer(m.text)
 		q.mu.Lock()
 		q.steerHeld = false
 		if taken {
@@ -835,7 +873,7 @@ func (q *promptQueue) steerAll() {
 			continue
 		}
 		failed = true
-		q.queue = append(q.queue, text)
+		q.queue = append(q.queue, m)
 		q.signal()
 		q.mu.Unlock()
 	}
@@ -871,9 +909,15 @@ func (q *promptQueue) signal() {
 	}
 }
 
-// next waits for the next message; ok is false once the input is closed and drained (nothing
-// queued, nothing still being steered), or the run is cancelled.
+// next is nextMessage's text.
 func (q *promptQueue) next(ctx context.Context) (string, bool) {
+	m, ok := q.nextMessage(ctx)
+	return m.text, ok
+}
+
+// nextMessage waits for the next message; ok is false once the input is closed and drained (nothing
+// queued, nothing still being steered), or the run is cancelled.
+func (q *promptQueue) nextMessage(ctx context.Context) (promptMessage, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.queue) > 0 {
@@ -885,12 +929,12 @@ func (q *promptQueue) next(ctx context.Context) (string, bool) {
 		done := q.closed && !q.steerBusy
 		q.mu.Unlock()
 		if done {
-			return "", false
+			return promptMessage{}, false
 		}
 		select {
 		case <-q.wake:
 		case <-ctx.Done():
-			return "", false
+			return promptMessage{}, false
 		}
 	}
 }
@@ -943,8 +987,9 @@ type acpClient struct {
 	// cost is the session's cost as the agent last reported it (usage_update, cumulative).
 	cost     float64
 	costSeen bool
-	model    string // the model selected in the session, as the agent says ("": it does not)
-	refused  bool   // a permission request of the current turn was not granted (takeRefusal)
+	model    string                    // the model selected in the session, as the agent says ("": it does not)
+	options  []acp.SessionConfigOption // the session's configuration as the agent last stated it
+	refused  bool                      // a permission request of the current turn was not granted (takeRefusal)
 }
 
 // takeRefusal reports whether a permission request was refused since the last call.
@@ -1057,6 +1102,7 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		if m := selectedModel(u.ConfigOptionUpdate.ConfigOptions); m != "" {
 			a.model = m
 		}
+		a.options = u.ConfigOptionUpdate.ConfigOptions
 		return nil
 	}
 	// The agent's commands are state, whenever they come (a load announces them too).

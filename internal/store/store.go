@@ -501,6 +501,8 @@ type RunStamp struct {
 	// response is lost is handed to the same owner again (RunDelivery.ReclaimRun), never to
 	// another. "" for a caller that does not say (it is then never handed out again).
 	Owner string
+	// SwitchesModel: see model.Run.
+	SwitchesModel bool
 }
 
 // IdempotencyTTL is how long a stored response is replayed.

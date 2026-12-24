@@ -98,6 +98,9 @@ func (c *client) doHeader(ctx context.Context, method, path string, body []byte,
 		req.Header.Set("Content-Type", "application/json")
 	}
 	c.stampRun(req)
+	if strings.HasPrefix(path, "/agent/runs/next") {
+		req.Header.Set("X-Runner-Can", "switch-model")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -767,6 +770,10 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	if input == harness.InputACP {
 		return executeACP(ctx, c, run, cmdline, env, w)
 	}
+	// Any other harness has one model for the whole run, from its environment.
+	if m := run.RequestedModel; m != "" {
+		env = append(env, "SANDBOX_MODEL="+m, "ANTHROPIC_MODEL="+m)
+	}
 	if run.ResumeOf != "" {
 		switch resume := os.Getenv("HARNESS_RESUME_CMD"); {
 		case run.Session != "" && resume != "":
@@ -1222,7 +1229,7 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 				fmt.Println("agent-runner: input event ignored: a text-mode harness reads only its task")
 				continue
 			}
-			if err := taken.send(w, e.ID, e.Data); err != nil {
+			if err := taken.sendMessage(w, promptMessage{id: e.ID, text: e.Data, model: e.Model}); err != nil {
 				closeInput("input closed")
 				continue
 			}

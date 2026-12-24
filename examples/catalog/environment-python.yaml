@@ -18,6 +18,7 @@ spec:
     chat_idle: 600                  # close an idle conversation after 10 minutes (the run ends)
   model:
     name: claude-opus-5-5           # exported to the pod as SANDBOX_MODEL and ANTHROPIC_MODEL
+    # allowed: [claude-sonnet-5-6]  # what a message may ask for instead (GET /v1/sandboxes/{id}/models)
     env:
       ANTHROPIC_BASE_URL: https://api.anthropic.com
   resources:                        # positive quantities; a request may not exceed its limit

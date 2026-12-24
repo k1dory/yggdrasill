@@ -132,7 +132,7 @@ func TestSettleQueuesTheNextRunOrNothing(t *testing.T) {
 		}
 		settle := func() error {
 			_, err := st.SettleRunWithEvents(ctx, store.Settle{RunID: "run_a", From: []model.RunStatus{model.RunRunning}, To: model.RunDone, FinishedAt: time.Now(),
-				Next:   &model.Run{ID: "run_b", SandboxID: "sb", Tenant: "acme", Slug: "dev", Task: "next", Status: model.RunQueued, CreatedAt: time.Now()},
+				Next:   []*model.Run{{ID: "run_b", SandboxID: "sb", Tenant: "acme", Slug: "dev", Task: "next", Status: model.RunQueued, CreatedAt: time.Now()}},
 				Events: []*model.Event{{SandboxID: "sb", RunID: "run_a", Type: model.EventRunDone}, {SandboxID: "sb", RunID: "run_b", Type: model.EventRunQueued}}})
 			return err
 		}
