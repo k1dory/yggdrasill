@@ -503,6 +503,8 @@ cached for `cache_ttl` and only ever appear in the gateway's response to Caddy, 
   recording the delivery: the next attempt delivers it again. Upgrade: a reservation an older release
   left unfinished is not run again (409 until it expires in 24h); check whether it took effect and use
   a new key.
+  Issuing an API key (`POST /v1/tenants/{tenant}/keys`) takes the header too, but its secret is not
+  stored: a repeat is a 409 with the issued key's id in `key_id`.
 - **Lifecycle.** `ttl` on create or `PATCH` sets `expires_at`; the sweeper deletes expired sandboxes.
   `PATCH` also changes `idle_timeout`, `wake_on_preview`, `repo`. Per-tenant `quotas` cap
   `max_sandboxes` and `max_awake` (429 `quota_exceeded`).

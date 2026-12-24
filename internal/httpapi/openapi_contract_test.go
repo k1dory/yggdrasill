@@ -98,6 +98,17 @@ func checkAnswer(method, rawURL string, resp *http.Response, body []byte) []stri
 			return []string{name + " answered 500 and declares no default"}
 		}
 	}
+	headers, _ := deref(declared)["headers"].(map[string]any)
+	for h := range resp.Header {
+		// Not for API clients: the id every answer has, hints to browsers and proxies, and what
+		// /authz hands the proxy to copy upstream.
+		if slices.Contains([]string{"X-Request-Id", "X-Content-Type-Options", "X-Accel-Buffering"}, h) || strings.HasSuffix(name, " /authz") {
+			continue
+		}
+		if _, ok := headers[h]; !ok && strings.HasPrefix(h, "X-") {
+			return []string{fmt.Sprintf("%s %s sends the header %s, which openapi.yaml does not declare", name, status, h)}
+		}
+	}
 	content, _ := deref(declared)["content"].(map[string]any)
 	ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	if content == nil {

@@ -12,12 +12,14 @@ import (
 	"testing"
 
 	"agent-sandbox/internal/apikeys"
+	"agent-sandbox/internal/bindings"
 	"agent-sandbox/internal/ca"
 	"agent-sandbox/internal/ciauth"
 	"agent-sandbox/internal/credentials"
 	"agent-sandbox/internal/identity"
 	"agent-sandbox/internal/model"
 	"agent-sandbox/internal/orchestrator"
+	"agent-sandbox/internal/policy"
 	"agent-sandbox/internal/registrar"
 )
 
@@ -91,12 +93,14 @@ var attempts = map[string][]attempt{
 	"POST /v1/gitrepos/{name}/check":                {{"/v1/gitrepos/mine/check", nil, 404}, {"/v1/gitrepos/mine/check?tenant=alice", nil, 403}},
 	"POST /v1/gitrepos/{name}/sync":                 {{"/v1/gitrepos/mine/sync", nil, 404}, {"/v1/gitrepos/mine/sync?tenant=alice", nil, 403}},
 	"GET /v1/gitrepos/{name}/status":                {{"/v1/gitrepos/mine/status", nil, 404}, {"/v1/gitrepos/mine/status?tenant=alice", nil, 403}},
+	"GET /v1/policies":                              {{"/v1/policies", nil, 200}},
+	"GET /v1/version":                               {{"/v1/version", nil, 200}},
 	"GET /v1/whoami":                                {{"/v1/whoami", nil, 200}},
 }
 
-// common names no tenant's data: probes, the specification, the build, the policy slugs, and
+// common names no tenant's data: probes, the specification, and
 // the two routes whose caller is proven by the body (a CI token, a webhook signature).
-var common = []string{"GET /healthz", "GET /readyz", "GET /openapi.yaml", "GET /docs", "GET /v1/version", "GET /v1/policies", "POST /v1/auth/ci", "POST /hooks/git/{tenant}/{name}"}
+var common = []string{"GET /healthz", "GET /readyz", "GET /openapi.yaml", "GET /docs", "POST /v1/auth/ci", "POST /hooks/git/{tenant}/{name}"}
 
 func init() {
 	for _, kind := range []string{"agents", "environments", "connections", "bindings", "gitrepos", "citrusts"} {
@@ -134,6 +138,12 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	s.p.OAuth = credentials.NewOAuth(creds, s.orch.Store, map[string]credentials.OAuthProvider{"chatgpt": {
 		DeviceStyle: credentials.DeviceStyleOpenAI, ClientID: "c", DeviceURL: idp.URL + "/usercode", PollURL: idp.URL + "/token",
 		VerificationURL: "https://auth.example.com/device", TokenURL: idp.URL + "/oauth/token", RedirectURL: idp.URL + "/cb"}}, "test")
+	// A policy of alice's own, named with the mark.
+	pols := policy.FromPolicies(&policy.Policy{Slug: "backend-dev", Tenants: []string{"alice", "bob"}}, &policy.Policy{Slug: mark, Tenants: []string{"alice"}})
+	pols.Strict = true
+	s.p.Policies = pols
+	s.orch.Policies.(*bindings.Guard).Set = pols
+	s.orch.Cfg.EnvVersion = func(sb *model.Sandbox) string { return "env-" + sb.Slug }
 	s.p.Keys = &apikeys.Service{Store: s.orch.Store}
 	s.p.CIAuth = &ciauth.Service{Trusts: s.orch.Store, Keys: s.p.Keys, Uses: s.orch.Store}
 
@@ -195,7 +205,7 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	names := strings.NewReplacer("{sb}", sb.ID, "{own}", own.ID, "{run}", run.ID, "{key}", aliceKey.ID, "{apply}", applied.ID, "{blob}", blob)
 	state := func() string {
 		var out strings.Builder
-		for _, path := range []string{"/v1/sandboxes/{sb}/runs/{run}", "/v1/sandboxes/{sb}/messages", "/v1/sandboxes/{sb}/events?stream=false", "/v1/usage?group_by=run",
+		for _, path := range []string{"/v1/policies", "/v1/sandboxes/{sb}/runs/{run}", "/v1/sandboxes/{sb}/messages", "/v1/sandboxes/{sb}/events?stream=false", "/v1/usage?group_by=run",
 			"/v1/credentials", "/v1/oauth-credentials", "/v1/agents", "/v1/environments", "/v1/connections", "/v1/bindings", "/v1/gitrepos", "/v1/citrusts", "/v1/tenants/alice/settings", "/v1/applies"} {
 			var v any
 			do(alice, "GET", names.Replace(path), nil, 200, &v)
