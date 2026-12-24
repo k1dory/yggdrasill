@@ -241,7 +241,7 @@ func setupACP(t *testing.T, permissions string) (agentLog string, cp *fakeContro
 	t.Setenv("ACP_FAKE_AGENT", "1")
 	t.Setenv("ACP_FAKE_LOG", agentLog)
 	t.Setenv("SANDBOX_INSTRUCTIONS", "Triage by the book.")
-	t.Setenv("SANDBOX_MCP_SERVERS", `[{"name":"argus","url":"https://argus-mcp.asb.internal/"}]`)
+	t.Setenv("SANDBOX_MCP_SERVERS", `[{"name":"tools","url":"https://tools-mcp.example.internal/"}]`)
 	t.Setenv("SANDBOX_HARNESS_FILES", "")
 	cp = &fakeControlPlane{}
 	srv := httptest.NewServer(cp)
@@ -315,7 +315,7 @@ func TestACPConversation(t *testing.T) {
 			t.Fatal("a new conversation must not load a session")
 		}
 	}
-	if len(newSession.McpServers) != 1 || newSession.McpServers[0].Http == nil || newSession.McpServers[0].Http.Url != "http://127.0.0.1:4480/https/argus-mcp.asb.internal/" {
+	if len(newSession.McpServers) != 1 || newSession.McpServers[0].Http == nil || newSession.McpServers[0].Http.Url != "http://127.0.0.1:4480/https/tools-mcp.example.internal/" {
 		t.Fatalf("session/new MCP servers: %+v", newSession.McpServers)
 	}
 	if len(prompts) != 2 {

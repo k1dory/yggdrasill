@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Round 2 of the review (wiki ревью-codex-agent-sandbox-main-2026-11-06): one body per
+// Round 2 of the review: one body per
 // contract, run on the memory store and, with SANDBOX_TEST_POSTGRES_URL, on PostgreSQL.
 
 // round2Store is a store under test with a way to age an Idempotency-Key reservation past

@@ -116,7 +116,7 @@ func TestGatewayBridgeRefusesWhatItCannotForward(t *testing.T) {
 
 func TestGatewayBridgeURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://argus-mcp.asb.internal/":      "http://127.0.0.1:4480/https/argus-mcp.asb.internal/",
+		"https://tools-mcp.example.internal/":  "http://127.0.0.1:4480/https/tools-mcp.example.internal/",
 		"https://mcp.example.com:8443/mcp?x=1": "http://127.0.0.1:4480/https/mcp.example.com:8443/mcp?x=1",
 		"https://api.anthropic.com":            "http://127.0.0.1:4480/https/api.anthropic.com",
 		"http://plain.example.com/":            "http://plain.example.com/",
