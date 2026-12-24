@@ -32,13 +32,13 @@ func endLeftovers(cmd *exec.Cmd) {
 	told := map[int]bool{} // the processes outside the group that were sent SIGTERM
 	_ = signalGroup(cmd, syscall.SIGTERM)
 	for {
+		left := detached()
 		// In the pod the runner is PID 1: the orphans are its children and nobody else reaps them.
 		// A zombie still counts as a member of its group.
 		reap(-cmd.Process.Pid)
 		for pid := range told {
 			reap(pid)
 		}
-		left := detached()
 		if len(left) == 0 && signalGroup(cmd, 0) != nil {
 			return
 		}
