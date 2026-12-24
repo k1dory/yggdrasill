@@ -43,6 +43,10 @@ func TestDockerRelaxesTheSidecarOnly(t *testing.T) {
 	if d.Name != "docker" || d.Image != "engine:test" || d.RestartPolicy == nil || *d.RestartPolicy != corev1.ContainerRestartPolicyAlways || d.StartupProbe == nil {
 		t.Fatalf("the last init container is not the engine sidecar: %+v", d)
 	}
+	// Minutes, not seconds: a restart ends every nested container.
+	if p := d.LivenessProbe; p == nil || p.Exec == nil || p.PeriodSeconds*p.FailureThreshold < 300 || p.TimeoutSeconds < d.StartupProbe.TimeoutSeconds {
+		t.Errorf("liveness probe: %+v", p)
+	}
 	sc := d.SecurityContext
 	if *sc.Privileged || *sc.RunAsUser != 1000 || !slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) ||
 		!slices.Equal(sc.Capabilities.Add, []corev1.Capability{"SETUID", "SETGID"}) || *sc.SeccompProfile.LocalhostProfile != "p.json" {

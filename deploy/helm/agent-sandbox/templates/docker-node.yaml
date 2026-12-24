@@ -20,6 +20,11 @@ metadata:
   name: {{ include "agent-sandbox.fullname" . }}-docker-node
   labels: {{- include "agent-sandbox.labels" . | nindent 4 }}
 spec:
+  # All nodes at once: until its pod is replaced a node offers the resource with the previous
+  # profile only. Running agent pods keep their device meanwhile.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: "100%" }
   selector:
     matchLabels: { app.kubernetes.io/name: agent-sandbox-docker-node, app.kubernetes.io/instance: {{ .Release.Name }} }
   template:

@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -165,4 +167,28 @@ func TestDNSFailureIsServfail(t *testing.T) {
 	if w.msg == nil || w.msg.Rcode != dns.RcodeServerFailure || len(w.msg.Answer) != 0 {
 		t.Fatalf("answer %v", w.msg)
 	}
+}
+
+// Nothing of the proxy is left behind when it ends.
+func TestTheProxyLeavesNoGoroutine(t *testing.T) {
+	rl := newRelay(layout{certs: t.TempDir(), gw: "127.0.0.1"}, nil)
+	before := runtime.NumGoroutine()
+	for range 20 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- rl.serveProxy(ctx, ln) }()
+		cancel()
+		<-done
+	}
+	after := 0
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if after = runtime.NumGoroutine(); after < before+20 {
+			return
+		}
+	}
+	t.Errorf("%d goroutines, %d before twenty proxies came and went", after, before)
 }

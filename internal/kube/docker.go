@@ -1,8 +1,16 @@
 package kube
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
@@ -21,6 +29,8 @@ type DockerConfig struct {
 	CPULimit       string
 	MemoryRequest  string
 	MemoryLimit    string
+	// AdmissionPolicy is the name of that policy and of its binding ("" = there is none).
+	AdmissionPolicy string
 }
 
 const (
@@ -79,6 +89,12 @@ func addDocker(pod *corev1.Pod, c PodConfig, pull corev1.PullPolicy) {
 			ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"agent-docker", "healthy"}}},
 			PeriodSeconds: 1, TimeoutSeconds: 6, FailureThreshold: 90,
 		},
+		// A restart ends every nested container, so only an engine that has not answered for five
+		// minutes gets one: a node under load or a long build must not look like a hang.
+		LivenessProbe: &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"agent-docker", "healthy"}}},
+			PeriodSeconds: 30, TimeoutSeconds: 10, FailureThreshold: 10,
+		},
 		Resources: corev1.ResourceRequirements{Requests: quantities(d.CPURequest, d.MemoryRequest), Limits: limits},
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(true),
@@ -101,4 +117,53 @@ func addDocker(pod *corev1.Pod, c PodConfig, pull corev1.PullPolicy) {
 		corev1.Volume{Name: "docker-private", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
 	)
 	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, run)
+}
+
+// The admission policy names one engine image and one seccomp profile, those of its release, and
+// an upgrade replaces the policy and sandboxd one after the other. A pod asked for in between is
+// refused although nothing is wrong with it, so CreatePod asks again for a while.
+const (
+	otherReleaseWait  = 45 * time.Second
+	otherReleasePause = 3 * time.Second
+	// otherRelease is the policy's message for that one rule (templates/docker-guard.yaml).
+	otherRelease = "the docker sidecar's image and seccomp profile must be those of the installed release"
+)
+
+// createPod creates the pod, waiting out the policy of another release. Whatever ends the wait,
+// the error is the policy's.
+func (r *Runtime) createPod(ctx context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
+	var denied error
+	for end := time.Now().Add(otherReleaseWait); ; {
+		created, err := r.Client.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+		if denied != nil && err != nil && ctx.Err() != nil {
+			return nil, denied
+		}
+		if !r.isOtherRelease(err) {
+			return created, err
+		}
+		denied = err
+		if time.Now().Add(otherReleasePause).After(end) {
+			return nil, denied
+		}
+		select {
+		case <-time.After(otherReleasePause):
+		case <-ctx.Done():
+			return nil, denied
+		case <-r.Stopping: // the policy will not come back to a release that is leaving
+			return nil, denied
+		}
+	}
+}
+
+// isOtherRelease: err is the chart's own policy refusing the engine's image or profile, and not
+// another of its rules, another policy, a quota or RBAC.
+func (r *Runtime) isOtherRelease(err error) bool {
+	d := r.Cfg.Docker
+	var st apierrors.APIStatus
+	if d == nil || d.AdmissionPolicy == "" || !errors.As(err, &st) || st.Status().Reason != metav1.StatusReasonInvalid || st.Status().Details == nil {
+		return false
+	}
+	// As the API server words it; it puts the sentence among the causes, by itself.
+	want := fmt.Sprintf("ValidatingAdmissionPolicy '%s' with binding '%[1]s' denied request: %s", d.AdmissionPolicy, otherRelease)
+	return slices.ContainsFunc(st.Status().Details.Causes, func(c metav1.StatusCause) bool { return c.Message == want })
 }

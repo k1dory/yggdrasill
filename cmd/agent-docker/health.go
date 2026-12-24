@@ -29,8 +29,17 @@ func newHealthChecks(sock string) *healthChecks {
 		}}}}
 }
 
-// get reads an API answer into out (nil: only the status matters).
-func (h *healthChecks) get(ctx context.Context, path string, out any) error {
+const (
+	apiTimeout   = 10 * time.Second // an answer of a working engine, listing or inspecting
+	checkTimeout = 30 * time.Second // a health check that names no timeout, Docker's default
+	checkSlack   = 30 * time.Second // what podman may take around a check before it answers
+)
+
+// get reads an API answer into out (nil: only the status matters), all of it within limit: an
+// engine that hangs must not hold the schedule for ever.
+func (h *healthChecks) get(ctx context.Context, limit time.Duration, path string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
 		return err
@@ -53,7 +62,7 @@ func (h *healthChecks) run(ctx context.Context) {
 	for {
 		var running []struct{ ID string }
 		// Errors here are the engine starting or ending, which serve watches itself.
-		if err := h.get(ctx, "/containers/json", &running); err == nil {
+		if err := h.get(ctx, apiTimeout, "/containers/json", &running); err == nil {
 			for _, c := range running {
 				h.mu.Lock()
 				seen := h.busy[c.ID]
@@ -87,15 +96,15 @@ type healthState struct {
 }
 
 type healthConfig struct {
-	Test                                 []string
-	Interval, StartPeriod, StartInterval time.Duration
+	Test                                          []string
+	Interval, Timeout, StartPeriod, StartInterval time.Duration
 }
 
 // watch runs one container's checks on their schedule while it runs.
 func (h *healthChecks) watch(ctx context.Context, id string) {
 	for {
 		var s healthState
-		if err := h.get(ctx, "/containers/"+id+"/json", &s); err != nil || !s.State.Running {
+		if err := h.get(ctx, apiTimeout, "/containers/"+id+"/json", &s); err != nil || !s.State.Running {
 			return
 		}
 		hc := s.Config.Healthcheck
@@ -110,10 +119,18 @@ func (h *healthChecks) watch(ctx context.Context, id string) {
 		if !sleep(ctx, hc.next(starting, time.Since(s.State.StartedAt))) {
 			return
 		}
-		if err := h.get(ctx, "/v5.0.0/libpod/containers/"+id+"/healthcheck", nil); err != nil && ctx.Err() == nil {
+		if err := h.get(ctx, hc.limit(), "/v5.0.0/libpod/containers/"+id+"/healthcheck", nil); err != nil && ctx.Err() == nil {
 			log.Printf("health check: %v", err)
 		}
 	}
+}
+
+// limit is how long one check may take: podman ends it at its own timeout and reports that.
+func (hc *healthConfig) limit() time.Duration {
+	if hc.Timeout > 0 {
+		return hc.Timeout + checkSlack
+	}
+	return checkTimeout + checkSlack
 }
 
 // next is the time to the next check, with Docker's defaults: every 30 s, or within the start

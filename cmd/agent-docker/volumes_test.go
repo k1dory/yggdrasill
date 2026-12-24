@@ -36,11 +36,12 @@ func TestNamedVolumesComeBackInANewPod(t *testing.T) {
 	if err := v.restore(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	db := volume{Name: "p_db", Labels: map[string]string{"com.docker.compose.volume": "db", "com.docker.compose.project": "p"}, Options: map[string]string{"o": "bind"}}
 	v.sync([]volume{
-		{Name: "p_db", Labels: map[string]string{"com.docker.compose.volume": "db", "com.docker.compose.project": "p"}, Options: map[string]string{"o": "bind"}},
+		db,
 		{Name: "gone"}, {Name: "dropped"}, {Name: unnamed}, {Name: "../x"},
 	})
-	v.sync([]volume{{Name: "p_db"}, {Name: "gone"}}) // dropped: docker volume rm
+	v.sync([]volume{db, {Name: "gone"}}) // dropped: docker volume rm
 	for _, d := range []string{"p_db", "late", unnamed} {
 		if err := os.MkdirAll(filepath.Join(dir, "volumes", d, "_data"), 0o700); err != nil {
 			t.Fatal(err)
@@ -88,5 +89,20 @@ func TestUnnamedVolumesStayInTheSamePod(t *testing.T) {
 	v, calls := fakePodman(dir, "")
 	if err := v.restore(context.Background(), false); err != nil || len(*calls) != 0 {
 		t.Fatalf("%v, %v", err, *calls)
+	}
+}
+
+// `docker compose down -v && docker compose up` can fit between two looks at the engine.
+func TestAVolumeMadeAgainIsRecordedAgain(t *testing.T) {
+	v, _ := fakePodman(t.TempDir(), "")
+	if err := v.restore(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"old", "new"} {
+		v.sync([]volume{{Name: "db", Labels: map[string]string{"project": project}}})
+		b, err := os.ReadFile(v.record("db"))
+		if err != nil || !strings.Contains(string(b), project) {
+			t.Errorf("record %s (%v), want the labels of the %s volume", b, err, project)
+		}
 	}
 }

@@ -180,6 +180,9 @@ type Config struct {
 			CPULimit       string `yaml:"cpu_limit"`
 			MemoryRequest  string `yaml:"memory_request"`
 			MemoryLimit    string `yaml:"memory_limit"`
+			// AdmissionPolicy: the policy that pins image and seccomp_profile; its refusal of
+			// another release's is waited out. "" = every refusal is final.
+			AdmissionPolicy string `yaml:"admission_policy"`
 		} `yaml:"docker"`
 	} `yaml:"kube"`
 	BootstrapTokensFile string `yaml:"bootstrap_tokens_file"` // fake runtime: static token → pod table

@@ -258,7 +258,7 @@ func (rl *relay) serveDNS(w dns.ResponseWriter, q *dns.Msg, self net.IP) {
 // serveProxy is the relay as an HTTP proxy, for podman's own pulls from the pod's namespace.
 func (rl *relay) serveProxy(ctx context.Context, ln net.Listener) error {
 	inner := rl.server()
-	conns := make(chanListener)
+	conns := chanListener{conns: make(chan net.Conn), done: ctx.Done()}
 	go func() { _ = inner.ServeTLS(conns, "", "") }()
 	srv := &http.Server{ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.Default(), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
@@ -287,7 +287,7 @@ func (rl *relay) serveProxy(ctx context.Context, ln net.Listener) error {
 			return
 		}
 		select {
-		case conns <- bufferedConn{c, buf.Reader}:
+		case conns.conns <- bufferedConn{c, buf.Reader}:
 		case <-ctx.Done():
 			c.Close()
 		}
@@ -304,9 +304,19 @@ type bufferedConn struct {
 
 func (c bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// chanListener is a net.Listener over connections accepted elsewhere.
-type chanListener chan net.Conn
+// chanListener is a net.Listener over connections accepted elsewhere, until done.
+type chanListener struct {
+	conns chan net.Conn
+	done  <-chan struct{}
+}
 
-func (l chanListener) Accept() (net.Conn, error) { return <-l, nil }
-func (l chanListener) Close() error              { return nil }
-func (l chanListener) Addr() net.Addr            { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
+func (l chanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l chanListener) Close() error   { return nil }
+func (l chanListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }

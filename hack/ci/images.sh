@@ -70,6 +70,9 @@ seen=$(docker run --rm --entrypoint /bin/sh "$docker" -c \
 [ "$(grep ^runtime <<<"$seen" | tail -1)" = 'runtime = "agent-crun"' ] || ci_die "images: agent-docker: another file sets the runtime after ours: $seen"
 ! grep -qE '^(netns|userns)' <<<"$seen" || ci_die "images: agent-docker: the base image's host namespaces are still configured: $seen"
 
+[ "$(docker inspect -f '{{index .Config.Entrypoint 0}}' "$docker")" = /usr/libexec/podman/catatonit ] ||
+  ci_die "images: agent-docker: PID 1 must be an init that reaps the engine's orphans"
+
 echo "== control plane: git present, nonroot"
 docker run --rm --entrypoint git "$sandboxd" --version
 test "$(docker run --rm --entrypoint id "$sandboxd" -u)" = 65532 || ci_die "images: sandboxd must run as uid 65532"
