@@ -131,7 +131,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			target := "uploads/" + name
-			if _, err := p.writeWorkspaceFile(r, id, target, data); err != nil {
+			if _, err := p.writeWorkspaceFile(r, id, target, data, newFileMode); err != nil {
 				writeOrchErr(w, err)
 				return
 			}
@@ -476,9 +476,22 @@ func (p *Platform) readFile(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+// newFileMode is what a file written into the workspace gets when nobody says otherwise.
+const newFileMode = "0644"
+
+var fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
+
 func (p *Platform) writeFile(w http.ResponseWriter, r *http.Request) {
 	sb, ok := p.sandbox(w, r)
 	if !ok {
+		return
+	}
+	mode := r.URL.Query().Get("mode")
+	if mode == "" {
+		mode = newFileMode
+	}
+	if !fileMode.MatchString(mode) {
+		writeErr(w, http.StatusBadRequest, errors.New("mode must be octal permissions, 0000 to 0777"))
 		return
 	}
 	data, err := io.ReadAll(maxBytes(w, r.Body, orchestrator.MaxFileBytes))
@@ -491,7 +504,7 @@ func (p *Platform) writeFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	res, err := p.writeWorkspaceFile(r, sb.ID, r.URL.Query().Get("path"), data)
+	res, err := p.writeWorkspaceFile(r, sb.ID, r.URL.Query().Get("path"), data, mode)
 	if err != nil {
 		writeOrchErr(w, err)
 		return
@@ -500,11 +513,17 @@ func (p *Platform) writeFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fsStatus(res.Error), errors.New(res.Error))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": res.Request, "size": res.Size})
+	out := map[string]any{"path": res.Request, "size": res.Size}
+	if res.Mode != "" { // a runner of an older release does not say, and writes 0644 whatever was there
+		out["mode"] = res.Mode
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-// writeWorkspaceFile stores data as a blob and asks the pod to write it at p.
-func (p *Platform) writeWorkspaceFile(r *http.Request, sandboxID, target string, data []byte) (*model.FSResult, error) {
+// writeWorkspaceFile stores data as a blob and asks the pod to write it at p, with
+// the permissions mode when it is new. A mode always goes along: it also asks the runner for the
+// file's permissions in its answer.
+func (p *Platform) writeWorkspaceFile(r *http.Request, sandboxID, target string, data []byte, mode string) (*model.FSResult, error) {
 	cp, err := orchestrator.CleanFSPath(target)
 	if err != nil || cp == "." {
 		return nil, fmt.Errorf("%w: path is required", orchestrator.ErrBadRequest)
@@ -523,7 +542,7 @@ func (p *Platform) writeWorkspaceFile(r *http.Request, sandboxID, target string,
 		return nil, err
 	}
 	defer p.Orch.Store.DeleteBlob(r.Context(), blob) //nolint:errcheck
-	res, err := p.Orch.FS(r.Context(), sandboxID, model.FSRequest{Op: model.FSWrite, Path: cp, Blob: blob}, wake, fsTimeout(sb))
+	res, err := p.Orch.FS(r.Context(), sandboxID, model.FSRequest{Op: model.FSWrite, Path: cp, Blob: blob, Mode: mode}, wake, fsTimeout(sb))
 	if err != nil {
 		return nil, err
 	}

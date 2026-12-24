@@ -456,12 +456,12 @@ func serve(cfgPath string, log *slog.Logger) error {
 			return err
 		}
 	}
-	az := &authz.Handler{Policies: services.Guard, Secrets: secretProvider, Checker: reg, Toucher: orch, Recorder: orch,
+	az := &authz.Handler{Policies: services.Guard, Secrets: secretProvider, Checker: reg, Toucher: orchestrator.EgressActivity{Orchestrator: orch}, Recorder: orch,
 		Trace: cfg.Accounting.EgressTrace, Quiet: map[string]bool{cfg.Gateway.APIHost: true}, Audit: log.With("log", "egress")}
 
 	var ing *ingress.Handler
 	if cfg.Listen.Ingress != "" {
-		ing = &ingress.Handler{Store: st, Waker: orch, AuthURL: cfg.Preview.AuthURL, TicketKey: []byte(cfg.Preview.TicketKey),
+		ing = &ingress.Handler{Store: st, Waker: orch, Services: orch, AuthURL: cfg.Preview.AuthURL, TicketKey: []byte(cfg.Preview.TicketKey),
 			CookieTTL: cfg.Preview.CookieTTL, HitsAsActivity: cfg.Preview.HitsAsActivity, Log: log}
 	}
 

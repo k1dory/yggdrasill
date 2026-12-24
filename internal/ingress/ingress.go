@@ -2,7 +2,9 @@
 //
 // Access levels: link (anyone with the URL), sso / members (needs a cookie issued from an
 // HMAC ticket that your auth service mints after checking the user; that service's
-// URL is AuthURL). A sleeping sandbox gets woken (if wake_on_preview) and a 503 page.
+// URL is AuthURL). A sleeping sandbox gets woken (if wake_on_preview, and not by a WebSocket: the
+// page of a development server left open asks for one every second); until it, and the service
+// on the preview's port, are up a visitor gets a page that waits (waiting.go).
 package ingress
 
 import (
@@ -12,7 +14,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -45,8 +46,9 @@ var _ PreviewLookup = store.Store(nil)
 type Handler struct {
 	Store          PreviewLookup
 	Waker          Waker
-	AuthURL        string // where to send unauthenticated users; "" disables sso/members
-	TicketKey      []byte // HMAC key shared with your auth service
+	Services       ServiceLookup // nil: a port that does not answer is a 502, whatever is behind it
+	AuthURL        string        // where to send unauthenticated users; "" disables sso/members
+	TicketKey      []byte        // HMAC key shared with your auth service
 	CookieTTL      time.Duration
 	HitsAsActivity bool
 	Log            *slog.Logger
@@ -55,6 +57,8 @@ type Handler struct {
 	// connection and left each one's idle connections open until the backend closed them.
 	transportOnce sync.Once
 	transport     *http.Transport
+
+	services serviceCache
 }
 
 const cookieName = "__Host-sandbox_pv"
@@ -121,15 +125,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if sb.Status != model.StatusRunning || sb.IP == "" {
-		if sb.Status == model.StatusSleeping && sb.WakeOnPreview && h.Waker != nil {
+		if sb.Status == model.StatusSleeping && sb.WakeOnPreview && h.Waker != nil && !opensSocket(r) {
 			go func() { _, _ = h.Waker.Wake(context.Background(), sb.ID) }()
 		}
-		w.Header().Set("Retry-After", "5")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprintf(w, `<!doctype html><meta http-equiv="refresh" content="5"><title>Waking up</title>
-<body style="font-family:system-ui;margin:4rem auto;max-width:32rem"><h1>Sandbox is %s</h1>
-<p>The application will be back in a few seconds. This page refreshes itself.</p></body>`, sb.Status)
+		writeAsleep(w, r, sb)
 		return
 	}
 	if h.HitsAsActivity && h.Waker != nil {
@@ -145,6 +144,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		Transport: h.proxyTransport(),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if s := h.service(r, sb); s != nil && s.State != model.ServiceRunning {
+				writeService(w, r, s)
+				return
+			}
 			http.Error(w, "application in sandbox is not answering on port "+strconv.Itoa(sb.Preview.Port), http.StatusBadGateway)
 		},
 	}

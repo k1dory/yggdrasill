@@ -43,7 +43,8 @@ func TestReviewErrorCodesAreTheSpecEnum(t *testing.T) {
 	enum := spec.Components.Schemas["Error"].Properties["code"].Enum
 	codes := []string{CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeConflict, CodeTooLarge,
 		CodeQuota, CodeUpstream, CodeTimeout, CodeInternal, CodeUnavailable, CodeInvalid,
-		CodeInvalidPlan, CodeNothingToRollBack, CodeUnreachable, CodeCredential, CodeStopped, CodeRateLimited, CodePreviewTaken}
+		CodeInvalidPlan, CodeNothingToRollBack, CodeUnreachable, CodeCredential, CodeStopped, CodeRateLimited, CodePreviewTaken,
+		CodeServicePort, CodeRunnerOutdated}
 	for status := 400; status < 600; status++ {
 		codes = append(codes, codeFor(status))
 	}

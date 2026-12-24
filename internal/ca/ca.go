@@ -22,6 +22,9 @@ import (
 	"time"
 )
 
+// Backdate is how long before its issue a leaf certificate is valid from (clocks differ).
+const Backdate = 5 * time.Minute
+
 // CA holds the signing key and certificate.
 type CA struct {
 	Cert *x509.Certificate
@@ -167,7 +170,7 @@ func (c *CA) Sign(req SignRequest) (*x509.Certificate, []byte, error) {
 		}
 	}
 	now := time.Now()
-	notBefore := now.Add(-5 * time.Minute)
+	notBefore := now.Add(-Backdate)
 	notAfter := now.Add(req.TTL)
 	if !req.NotAfter.IsZero() && req.NotAfter.Before(notAfter) {
 		notAfter = req.NotAfter
