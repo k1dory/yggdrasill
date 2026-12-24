@@ -164,4 +164,3 @@ func (o *Orchestrator) nameChatFiles(ctx context.Context, r *model.Run) {
 		r.ChatFiles, _ = o.Store.ChatUploads(ctx, sb.ID, r.ChatID)
 	}
 }
-
