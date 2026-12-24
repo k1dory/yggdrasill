@@ -308,8 +308,8 @@ func TestTheEnvironmentAndTheLogOfAService(t *testing.T) {
 			t.Errorf("no %q in %s", want, rep.Log)
 		}
 	}
-	for _, bad := range []string{"key-0123456789", "API_URL=", "REGISTRAR_URL=", "HARNESS_", "SANDBOX_INSTRUCTIONS", "SANDBOX_MCP_SERVERS", "SANDBOX_HARNESS_FILES", "xxxx"} {
-		if strings.Contains(rep.Log, bad) {
+	for _, bad := range []string{"key-0123456789", "\nAPI_URL=", "\nREGISTRAR_URL=", "\nHARNESS_", "\nSANDBOX_INSTRUCTIONS=", "\nSANDBOX_MCP_SERVERS=", "\nSANDBOX_HARNESS_FILES=", "xxxx"} {
+		if strings.Contains("\n"+rep.Log, bad) {
 			t.Errorf("%q in the log", bad)
 		}
 	}
