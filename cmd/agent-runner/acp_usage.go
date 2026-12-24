@@ -113,6 +113,7 @@ func (a *acpUsage) turn(reported *acp.Usage) (string, bool) {
 		return "", false
 	}
 	rec.Turns = 1
+	rec.Model = a.cl.sessionModel()
 	b, _ := json.Marshal(struct {
 		Type string `json:"type"`
 		model.Usage

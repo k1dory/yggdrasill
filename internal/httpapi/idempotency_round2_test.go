@@ -630,8 +630,8 @@ func TestRound2LegacyReservationIsNotRunAgain(t *testing.T) {
 	}
 }
 
-// Finding 7: two sandboxes with the same name and owner derive the same preview host; the
-// second preview is a 409 preview_host_taken, not a 500, on both stores.
+// Finding 7: a preview host another sandbox already holds is a 409 preview_host_taken, not a 500,
+// on both stores.
 func TestRound2TakenPreviewHostIs409(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
@@ -652,6 +652,15 @@ func TestRound2TakenPreviewHostIs409(t *testing.T) {
 			}
 			if resp, body := preview(ids[0]); resp.StatusCode != 200 {
 				t.Fatalf("first preview: %d %s", resp.StatusCode, body)
+			}
+			// Hosts come from the sandbox's id, so the clash is made by hand.
+			first, err := s.orch.Store.GetSandbox(t.Context(), ids[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Preview.Host = s.orch.PreviewHost(&model.Sandbox{ID: ids[1], Name: first.Name})
+			if err := s.orch.Store.UpdateSandbox(t.Context(), first); err != nil {
+				t.Fatal(err)
 			}
 			resp, body := preview(ids[1])
 			wantErr(t, "second preview", resp, body, 409, CodePreviewTaken)

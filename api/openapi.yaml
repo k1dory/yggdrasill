@@ -537,6 +537,12 @@ paths:
       tags: [preview]
       summary: Expose a port of the sandbox under a stable host name
       description: >-
+        The host is in `preview.host` of the answer: take it from there, do not build it. It is
+        `<name>-<key>.<domain>`, where the key is derived from the sandbox's id (a long name is cut to
+        fit a DNS label). A preview that is already open keeps its host when the port or the access
+        changes, including one opened when hosts were `<name>-<owner>.<domain>`; closed (port 0)
+        and opened again, it gets the present form.
+
         Removing the preview (port 0) or changing its access level signs out everyone signed in to
         it: tickets and cookies issued before are refused. Moving the port keeps them.
       requestBody:
@@ -557,9 +563,8 @@ paths:
               schema: { $ref: "#/components/schemas/Sandbox" }
         "409":
           description: >-
-            `preview_host_taken`: the host is `<name>-<owner>.<domain>`, and another sandbox with
-            the same name and owner already exposes it. Retrying does not help; remove that
-            sandbox's preview (port 0) or use another name.
+            `preview_host_taken`: another sandbox already holds this host. Hosts are derived from the
+            sandbox's id, so this is not expected; retrying does not help.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   /v1/sandboxes/{id}/preview/ticket:
     parameters: [{ $ref: "#/components/parameters/id" }]

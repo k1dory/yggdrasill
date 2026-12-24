@@ -120,7 +120,7 @@ func TestRound2PostgresPreviewGenerationPersists(t *testing.T) {
 	if _, err := o.SetPreview(ctx, sb.ID, 3001, model.AccessSSO); err != nil {
 		t.Fatal(err)
 	}
-	byHost, err := pg.SandboxByPreviewHost(ctx, "shop-alice.pv.test")
+	byHost, err := pg.SandboxByPreviewHost(ctx, o.PreviewHost(sb))
 	if err != nil || byHost.PreviewGen != 2 {
 		t.Fatalf("by preview host: %v %+v", err, byHost)
 	}

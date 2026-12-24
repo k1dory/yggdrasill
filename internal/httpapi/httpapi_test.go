@@ -241,11 +241,11 @@ func TestEndToEnd(t *testing.T) {
 
 	// Preview + ticket.
 	resp, body = call(t, "PUT", api+"/v1/sandboxes/"+sb.ID+"/preview", "t0k", map[string]any{"port": 3000, "access": "members"}, nil)
-	if resp.StatusCode != 200 || !strings.Contains(string(body), `"host":"shop-alice.preview.test"`) {
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"host":"`+s.orch.PreviewHost(&sb)+`"`) {
 		t.Fatalf("preview: %d %s", resp.StatusCode, body)
 	}
 	resp, body = call(t, "POST", api+"/v1/sandboxes/"+sb.ID+"/preview/ticket", "t0k", map[string]string{"user": "alice"}, nil)
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "https://shop-alice.preview.test/__sandbox/auth?ticket=") {
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "https://"+s.orch.PreviewHost(&sb)+"/__sandbox/auth?ticket=") {
 		t.Fatalf("ticket: %d %s", resp.StatusCode, body)
 	}
 

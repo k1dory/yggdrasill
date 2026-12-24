@@ -477,8 +477,9 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 			emit(harness.SessionReset(run.Session, string(ns.SessionId)).String())
 		}
 	}
-	configureACPSession(func() (context.Context, context.CancelFunc) { return call(setup) }, conn, s.id, st, acpSettings{mode: os.Getenv("HARNESS_MODE"), model: os.Getenv("SANDBOX_MODEL"),
+	st = configureACPSession(func() (context.Context, context.CancelFunc) { return call(setup) }, conn, s.id, st, acpSettings{mode: os.Getenv("HARNESS_MODE"), model: os.Getenv("SANDBOX_MODEL"),
 		thoughtLevel: os.Getenv("HARNESS_THOUGHT_LEVEL")}, notice)
+	cl.setModel(selectedModel(st.Options))
 	return s, true
 }
 
@@ -937,7 +938,8 @@ type acpClient struct {
 	// cost is the session's cost as the agent last reported it (usage_update, cumulative).
 	cost     float64
 	costSeen bool
-	refused  bool // a permission request of the current turn was not granted (takeRefusal)
+	model    string // the model selected in the session, as the agent says ("": it does not)
+	refused  bool   // a permission request of the current turn was not granted (takeRefusal)
 }
 
 // takeRefusal reports whether a permission request was refused since the last call.
@@ -1044,6 +1046,13 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		}
 		return nil
 	}
+	// So is the model: it may be changed during the session (a command, a fallback).
+	if u.ConfigOptionUpdate != nil {
+		if m := selectedModel(u.ConfigOptionUpdate.ConfigOptions); m != "" {
+			a.model = m
+		}
+		return nil
+	}
 	// The agent's commands are state, whenever they come (a load announces them too).
 	if u.AvailableCommandsUpdate != nil {
 		a.commands = map[string]bool{}
@@ -1140,6 +1149,23 @@ func (a *acpClient) sessionCost() (float64, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.cost, a.costSeen
+}
+
+func (a *acpClient) setModel(m string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.model = m
+}
+
+// sessionModel is the model the session runs on: the one the agent says is selected, or the
+// profile's when the agent offers no choice of model.
+func (a *acpClient) sessionModel() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.model != "" {
+		return a.model
+	}
+	return os.Getenv("SANDBOX_MODEL")
 }
 
 // maxACPDiffText caps the text of one diff on an ACP line: a larger change keeps its path and

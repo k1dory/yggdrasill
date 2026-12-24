@@ -43,7 +43,7 @@
   <!-- browser above caddy -->
   <rect x="650" y="56" width="230" height="44" rx="8" class="box"/>
   <text x="666" y="76" class="h">Browser (preview)</text>
-  <text x="666" y="92" class="s">https://shop-alice.preview.example.com</text>
+  <text x="666" y="92" class="s">https://shop-&lt;key&gt;.preview.example.com</text>
   <path d="M765 100 L 765 160" class="flow"/>
 
   <!-- gateway zone -->
