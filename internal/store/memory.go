@@ -286,6 +286,16 @@ func (m *Memory) GetBlob(_ context.Context, name string) ([]byte, error) {
 	return append([]byte(nil), b...), nil
 }
 
+func (m *Memory) BlobSize(_ context.Context, name string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.blobs[name]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	return int64(len(b)), nil
+}
+
 func (m *Memory) DeleteBlob(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

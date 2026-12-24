@@ -563,7 +563,7 @@ client ── GET /files?path=repo ──▶ sandboxd ── fs.request event �
 
 - **list** returns entries (`path`, `type`, `size`, `mod_time`) below `path`, `depth` levels deep
   (1..8, at most 5000 entries, `truncated` when cut).
-- **read** has the runner upload the file to a transfer blob (`POST /agent/blobs`, 16 MiB
+- **read** has the runner upload the file to a transfer blob (`POST /agent/blobs`, 25 MiB
   limit); the API streams it back with the detected content type and deletes the blob.
 - **write** stores the body as a transfer blob first; the runner fetches it
   (`GET /agent/blobs/{name}`) and writes the file atomically, creating parent directories.
@@ -589,9 +589,72 @@ it). The gateway side resolves only the connections of the host being requested,
 missing for one external service never blocks the agent's calls to the control plane or to
 other services.
 
+**Versions.** A listing has a `version` for every file, `GET /files/content` has it as `ETag`: an
+opaque string, another one after every write, replacement, renaming or change of permissions, by the
+agent as well. It is made of the inode, its change time and the size, not of the content; two changes
+within one tick of the kernel's clock (milliseconds) that keep the size may share one.
+
+- `PUT /files/content` with `If-Match: "<version>"` replaces that version only, with
+  `If-None-Match: *` it only creates. Otherwise 412 `version_mismatch` with the current `version`, and
+  nothing is changed. A file that already holds the content sent is a success: a write whose answer
+  was lost can be repeated.
+- `DELETE /files?path=` deletes a file, a link itself or an empty directory, `recursive=true` a
+  directory with everything in it. `If-Match` as above.
+- `POST /files/move` with `{"from", "to", "version"}` renames a file, a link or a directory, never
+  over something that exists (409 `target_exists`).
+
+Between the check of a version and the replacement of the file there are microseconds in which the
+agent, which writes past the API, may still write. That there is no file is decided by the kernel in
+one step.
+
+**A lost pod.** A deletion or a renaming is done by the runner it was handed to or not at all: a pod
+that replaces it does not get the request, and nobody does it after the client has stopped waiting.
+The client gets 504 `timeout`, not a 404 for its own deletion, and looks before it repeats.
+
+**Limits** (`files` in the server's configuration): 25 MiB a file, 50 files and 200 MiB a message.
+Contents on their way take at most `memory_bytes` of sandboxd's memory, a tenant's at most half; over
+it a transfer waits a few seconds, then gets 503 with `Retry-After`. The runner does not hold them in
+memory. Under a runner of an older release versions are absent, a file is read up to 16 MiB, and what
+such a runner cannot do is 409 `runner_outdated`.
+
 A file request on a sleeping sandbox wakes it (pass `?wake=false` to get 409 instead) and waits
 up to three minutes for the pod; on a running sandbox the wait is one minute (504 on timeout).
 Requests older than ten minutes are not served: whoever asked has stopped waiting.
+
+## Git: history and state of the checkout
+
+`/v1/sandboxes/{id}/git/…` looks at the repository a path of the workspace is in (`?path=`; without it
+the sandbox's checkout), and brings it up to date. Commit, push and any other git are the agent's.
+
+| Call | Answer |
+| --- | --- |
+| `GET /git/status` | branch, commit, origin without credentials, changed files, `ahead`/`behind` as last fetched |
+| `GET /git/commits?limit=` | last commits of the checkout and of origin's default branch, `pushed` tells which |
+| `GET /git/history?path=` | commits that changed a file, across renames, with its path in each |
+| `GET /git/content?path=&rev=` | the file as it was in a commit |
+| `GET /git/diff?path=&rev=` | what is not committed, unknown files as added; with `rev` what that commit changed. Cut after 1 MiB, `truncated` says so |
+| `POST /git/pull` `{"path", "branch", "sha"}` | the branch goes forward to origin's, or to `sha` of it |
+
+**No command of the repository runs.** The agent, or whoever wrote the repository, may have set hooks,
+filters, textconv, external diffs, fsmonitor or a credential helper. The runner does not switch them
+off one by one: git works in a git directory made for the request, with a configuration of the runner's
+own, on the repository's objects and a copy of its index. A repository whose `.git`, objects or
+alternates lead outside the workspace is refused (`unsupported_repository`).
+
+**Pull** goes forward or changes nothing: 409 with `local_changes`, `diverged`, `other_branch`,
+`commit_not_found`, `no_upstream`, `repository_busy`, `run_active`, `filters_in_use`. A file git does not
+have counts as `local_changes` when an incoming one would take its place, an ignored one as well. A
+commit that is there already is a success with `updated: false`, so the call can be repeated.
+
+- It does not start while a run is active, and an open conversation is an active run until it is closed
+  (`POST /messages/close`) or idle for long enough. A run that comes meanwhile waits for the pull.
+- Origin is asked over https only and redirects are not followed, so credentials in its address go to
+  its host alone; they are in no answer.
+- Files behind a filter, as with git-lfs, are refused: the filter is a command, and without it they would
+  have the wrong content.
+- A pod that dies during a pull leaves files of both commits. A journal in the git directory names the
+  two, and the next pull first puts back what the old one had written, then starts anew. A file with any
+  other content was changed since: 409 `local_changes`, and it is left alone.
 
 ## Services: a server behind the preview
 

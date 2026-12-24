@@ -520,11 +520,26 @@ var ConversationEvents = []string{EventRunQueued, EventInput, EventRunOutput, Ev
 // asks the running pod to perform in its workspace. Paths are relative to /workspace.
 type FSRequest struct {
 	ID    string `json:"id"`
-	Op    string `json:"op"` // list | read | write
+	Op    string `json:"op"` // list | read | write | put | delete | move | git
 	Path  string `json:"path"`
 	Depth int    `json:"depth,omitempty"` // list: levels below Path to include (1 = Path's entries)
 	Blob  string `json:"blob,omitempty"`  // write: the blob holding the content to write
-	Mode  string `json:"mode,omitempty"`  // write: permissions of a file that is new, octal ("0755")
+	Mode  string `json:"mode,omitempty"`  // write, put: permissions of a file that is new, octal ("0755")
+
+	To        string  `json:"to,omitempty"`         // move: the new path
+	Recursive bool    `json:"recursive,omitempty"`  // delete: a directory with what is in it
+	IfVersion *string `json:"if_version,omitempty"` // put, delete, move: only the file of this version; "": only when there is none
+	MaxBytes  int64   `json:"max_bytes,omitempty"`  // read, write, put: the limit of the server (none: 16 MiB)
+	// Versions: the answer may carry versions, permissions and a code. A server that does not ask
+	// refuses an answer with fields it does not know.
+	Versions bool `json:"versions,omitempty"`
+	// Until is how long somebody waits for the answer: later the request is not handed out.
+	Until time.Time `json:"until,omitzero"`
+	// Instance: only the runner of this instance does it (delete, move). To the runner of the next
+	// one it would look as if somebody else had been there.
+	Instance int `json:"instance,omitempty"`
+
+	Git *GitRequest `json:"git,omitempty"` // git
 }
 
 // FSEntry is one entry of a listing.
@@ -533,6 +548,8 @@ type FSEntry struct {
 	Type    string    `json:"type"` // file | dir | symlink | other
 	Size    int64     `json:"size,omitempty"`
 	ModTime time.Time `json:"mod_time"`
+	Mode    string    `json:"mode,omitempty"`    // permissions, octal
+	Version string    `json:"version,omitempty"` // of a file: opaque, another one after every change
 }
 
 // FSResult is the payload of an fs.result event: the pod's answer to one FSRequest.
@@ -542,10 +559,12 @@ type FSResult struct {
 	Error       string    `json:"error,omitempty"`
 	Entries     []FSEntry `json:"entries,omitempty"`      // list
 	Truncated   bool      `json:"truncated,omitempty"`    // list: more entries than the limit
-	Blob        string    `json:"blob,omitempty"`         // read: the blob holding the content
+	Blob        string    `json:"blob,omitempty"`         // read, git: the blob holding the content or the answer
 	Size        int64     `json:"size,omitempty"`         // read / write
 	ContentType string    `json:"content_type,omitempty"` // read
-	Mode        string    `json:"mode,omitempty"`         // write: the file's permissions now, octal
+	Mode        string    `json:"mode,omitempty"`         // read, write, put: the file's permissions now, octal
+	Version     *string   `json:"version,omitempty"`      // read, write, put, move: the file's version now; with FSMismatch the current one ("": no file)
+	Code        string    `json:"code,omitempty"`         // why it was not done, when that has a code (FSNotFound…)
 }
 
 // File operations.
@@ -553,6 +572,25 @@ const (
 	FSList  = "list"
 	FSRead  = "read"
 	FSWrite = "write"
+	// Of runners that know versions. put is write with a condition, or over 16 MiB: an older runner,
+	// which would ignore the one and cut the other, refuses an operation it does not know.
+	FSPut    = "put"
+	FSDelete = "delete"
+	FSMove   = "move"
+	FSGit    = "git" // GitRequest; the answer is a blob
+)
+
+// FSUnknownOp begins a runner's answer to an operation it does not know.
+const FSUnknownOp = "unknown operation "
+
+// Codes of an FSResult.
+const (
+	FSNotFound     = "not_found"
+	FSInvalid      = "invalid"
+	FSTooLarge     = "too_large"
+	FSMismatch     = "version_mismatch"
+	FSNotEmpty     = "directory_not_empty"
+	FSTargetExists = "target_exists"
 )
 
 // Apply is one application of a bundle of configuration documents: the plan it was made

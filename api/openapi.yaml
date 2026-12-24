@@ -66,8 +66,8 @@ info:
     * **Malformed query parameters are 400**, never silently defaulted.
     * **Request bodies** are read whole under a cap per kind of route, never cut short: small JSON
       bodies (sandboxes, runs, input, messages, preview, rollouts, rollback, replies) at most 1 MiB,
-      one versioned document 1 MiB, a plan or apply bundle 8 MiB, a multipart message 8 files of
-      16 MiB, a workspace file 16 MiB. Over the cap is 413 (`too_large`). A JSON body is exactly
+      one versioned document 1 MiB, a plan or apply bundle 8 MiB, a multipart message 50 files of
+      25 MiB and 200 MiB together, a workspace file 25 MiB (these are settings of the server). Over the cap is 413 (`too_large`). A JSON body is exactly
       one object with known fields only: unknown fields, a second document or trailing data are 400.
     * **Paging**: list endpoints take `limit` and `after`. `X-Next-Cursor` is present only when
       another page exists (the server fetches one row more than `limit`); its value is opaque and
@@ -108,6 +108,7 @@ tags:
   - name: runs
   - name: conversation
   - name: files
+  - name: git
   - name: events
   - name: services
   - name: preview
@@ -447,8 +448,9 @@ paths:
         queued: while another chat has one waiting, the chat in progress takes no more messages
         (they become its next run, behind that one) and its run ends after its turn.
 
-        Limits: a JSON body is at most 1 MiB; a multipart body carries at most 8 `file` parts of
-        16 MiB each and is at most 8 × 16 MiB + 1 MiB as a whole. Over either is 413.
+        Limits: a JSON body is at most 1 MiB; a multipart body carries at most 50 `file` parts of
+        25 MiB each and 200 MiB together (settings of the server). Over any is 413, before a file is
+        written.
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody:
         required: true
@@ -863,18 +865,242 @@ paths:
         "502": { $ref: "#/components/responses/Upstream" }
         "503": { $ref: "#/components/responses/Unavailable" }
         default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [files]
+      summary: Delete a file, a symbolic link itself or a directory
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: recursive, in: query, schema: { type: boolean, default: false }, description: "A directory with everything in it; without it one that is not empty is 409 `directory_not_empty`" }
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+        - { $ref: "#/components/parameters/ifMatch" }
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/FileConflict" }
+        "412": { $ref: "#/components/responses/VersionMismatch" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/files/move:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      tags: [files]
+      summary: Rename a file, a symbolic link itself or a directory
+      description: |
+        Within the workspace, also into another directory (created when missing), in one step and
+        without copying. Never over something that exists: 409 `target_exists`.
+      parameters:
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to]
+              properties:
+                from: { type: string }
+                to: { type: string, description: "The new path, not the directory to put it in" }
+                version: { type: string, description: "Only the file of this version (412 otherwise)" }
+      responses:
+        "200":
+          description: Renamed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path]
+                properties:
+                  path: { type: string }
+                  version: { type: string, description: "The file's version now; not for a directory or a link" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/FileConflict" }
+        "412": { $ref: "#/components/responses/VersionMismatch" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/git/status:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [git]
+      summary: State of the repository in the workspace
+      description: |
+        Branch, commit, origin without credentials, and what is changed, up to 1000 files. `ahead` and
+        `behind` are against the upstream as last fetched: nothing is asked of origin.
+
+        No command named in the repository's configuration or attributes runs here, nor in any other
+        operation of `/git`: hooks, filters, textconv, external diffs, fsmonitor, credential helpers.
+      parameters:
+        - { name: path, in: query, schema: { type: string }, description: "A file or a directory of the repository to look at; without it the sandbox's checkout. The repository is the one the path is in" }
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/GitStatus" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NoRepository" }
+        "409": { $ref: "#/components/responses/GitConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/git/commits:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [git]
+      summary: The last commits
+      description: |
+        Of the commit checked out and of origin's default branch as last fetched, together, newest first.
+      parameters:
+        - { name: path, in: query, schema: { type: string }, description: "A file or a directory of the repository to look at; without it the sandbox's checkout. The repository is the one the path is in" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/GitCommits" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NoRepository" }
+        "409": { $ref: "#/components/responses/GitConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/git/history:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [git]
+      summary: The commits that changed a file
+      description: |
+        Newest first, across renames: `path` of a version is the file's path in that commit, which is
+        what `/git/content` wants with its `sha`.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 40 } }
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/GitHistory" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NoRepository" }
+        "409": { $ref: "#/components/responses/GitConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/git/content:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [git]
+      summary: A file as it was in a commit
+      description: |
+        The content git has stored: line endings are not converted.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: rev, in: query, required: true, schema: { type: string, pattern: "^[0-9a-f]{7,64}$" } }
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      responses:
+        "200": { headers: { X-File-Size: { schema: { type: integer, format: int64 } } }, description: "The file, with its detected Content-Type", content: { "*/*": { schema: { type: string, format: binary } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NoRepository" }
+        "409": { $ref: "#/components/responses/GitConflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/git/diff:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [git]
+      summary: What is not committed, or what a commit changed
+      description: |
+        Without `rev` the working tree against HEAD, staged or not, files git does not know as added
+        (ignored ones are left out). With `rev` that commit against its first parent. The text is cut
+        after 1 MiB at the end of a line, the list after 1000 files: `truncated`.
+      parameters:
+        - { name: path, in: query, schema: { type: string }, description: "A file or a directory of the repository to look at; without it the sandbox's checkout. The repository is the one the path is in" }
+        - { name: rev, in: query, schema: { type: string, pattern: "^[0-9a-f]{7,64}$" } }
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/GitDiff" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NoRepository" }
+        "409": { $ref: "#/components/responses/GitConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/git/pull:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      tags: [git]
+      summary: Bring the checked out branch forward to origin's
+      description: |
+        Fast-forward only. When anything speaks against it the answer is 409 with a code of its own and
+        no file, index or ref was touched. A commit that is there already is a success with
+        `updated: false`, whatever else is changed, so a pull can be repeated.
+
+        Not during a run (`run_active`; an open conversation counts); a run that comes meanwhile waits
+        for the pull. Only from an https origin, without following redirects.
+      parameters:
+        - { name: wake, in: query, schema: { type: boolean, default: true } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path: { type: string, description: "Anything in the repository; without it the sandbox's checkout" }
+                branch: { type: string, description: "The branch that must be checked out (`other_branch` otherwise)" }
+                sha: { type: string, pattern: "^[0-9a-f]{7,64}$", description: "The commit to go to; without it the last one of origin's branch" }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/GitPull" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NoRepository" }
+        "409": { $ref: "#/components/responses/GitPullConflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
+        "504": { $ref: "#/components/responses/FileTimeout" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/files/content:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
       tags: [files]
-      summary: Read a workspace file (up to 16 MiB)
+      summary: Read a workspace file (up to 25 MiB, a setting of the server)
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: wake, in: query, schema: { type: boolean, default: true } }
       responses:
-        "200": { headers: { X-File-Size: { schema: { type: integer, format: int64 } } }, description: "The file, with its detected Content-Type and X-File-Size", content: { "*/*": { schema: { type: string, format: binary } } } }
+        "200": { headers: { X-File-Size: { schema: { type: integer, format: int64 } }, X-File-Mode: { schema: { type: string }, description: "Permissions, octal" }, ETag: { schema: { type: string }, description: "The file's version in double quotes. Absent, like X-File-Mode, when the pod's runner is of an older release" } }, description: "The file, with its detected Content-Type and X-File-Size", content: { "*/*": { schema: { type: string, format: binary } } } }
         "404": { $ref: "#/components/responses/Error" }
-        "413": { description: "File larger than 16 MiB", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { description: "File over the limit (16 MiB when the pod's runner is of an older release)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { $ref: "#/components/responses/Error" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -882,28 +1108,39 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "502": { $ref: "#/components/responses/Upstream" }
-        "503": { $ref: "#/components/responses/Unavailable" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
         default: { $ref: "#/components/responses/Error" }
     put:
       tags: [files]
-      summary: Write a workspace file (the request body, up to 16 MiB; parents are created)
+      summary: Write a workspace file (the request body, up to 25 MiB, a setting of the server; parents are created)
+      description: |
+        In one step: a reader sees the old content or the new one. With `If-Match` only over the
+        version named, with `If-None-Match: *` only when there is no such file; otherwise 412
+        `version_mismatch` and the file is left alone. When it holds exactly this content already the
+        answer is 200, so a write whose answer was lost can be repeated.
+
+        A condition, or more than 16 MiB, needs a runner that knows them: 409 `runner_outdated`.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: wake, in: query, schema: { type: boolean, default: true } }
         - { name: mode, in: query, schema: { type: string, pattern: "^0?[0-7]{3}$", default: "0644" }, description: "Permissions of the file when it is new, octal (`0755` for a script). One that exists keeps its own" }
+        - { $ref: "#/components/parameters/ifMatch" }
+        - { name: If-None-Match, in: header, schema: { type: string, enum: ["*"] }, description: "Only when there is no such file" }
       requestBody: { required: true, content: { "*/*": { schema: { type: string, format: binary } } } }
       responses:
-        "200": { description: Written, content: { application/json: { schema: { type: object, properties: { path: { type: string }, size: { type: integer }, mode: { type: string, description: "The file's permissions now, octal. Absent: the pod's runner is of an older release, which writes every file 0644" } } } } } }
+        "200": { description: Written, content: { application/json: { schema: { type: object, properties: { path: { type: string }, size: { type: integer }, mode: { type: string, description: "The file's permissions now, octal. Absent: the pod's runner is of an older release, which writes every file 0644" }, version: { type: string, description: "The file's version now. Absent: as for mode" } } } } } }
         "413": { $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409": { $ref: "#/components/responses/FileConflict" }
+        "412": { $ref: "#/components/responses/VersionMismatch" }
+        "408": { description: "The content did not arrive in time (`timeout`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/RateLimited" }
         "502": { $ref: "#/components/responses/Upstream" }
-        "503": { $ref: "#/components/responses/Unavailable" }
+        "503": { $ref: "#/components/responses/FilesBusy" }
         default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/events:
     parameters: [{ $ref: "#/components/parameters/id" }]
@@ -2748,7 +2985,7 @@ paths:
     post:
       tags: [agent]
       security: [{ mtls: [] }]
-      summary: Upload file content the pod read (at most 16 MiB)
+      summary: Upload file content the pod read (at most the server's file limit, 25 MiB)
       requestBody:
         required: true
         content:
@@ -2905,6 +3142,7 @@ components:
       schema: { type: integer, format: int64, minimum: 0 }
       description: "The id of the last `input` event the harness certainly took, 0 for none. Should the pod go away, messages never handed to the runner become the next run, and those handed out past this one are named in the conversation (`acp.undelivered`). Absent (a runner of an older release): which were taken is not known, and the conversation says so."
     chat: { name: chat, in: query, schema: { type: string }, description: "Only this chat of the sandbox; `main`: the one of what names no chat. Absent: every chat" }
+    ifMatch: { name: If-Match, in: header, schema: { type: string }, description: "One version in double quotes, as ETag has it: only the file of this version (412 otherwise)" }
     idempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2950,6 +3188,39 @@ components:
     Timeout:
       description: "The pod did not answer in time (`timeout`)"
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NoRepository:
+      description: "No such sandbox, commit or file (`not_found`); `not_a_repository`: the path is in no git repository"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    GitConflict:
+      description: "Sandbox asleep and wake=false, or being deleted (`conflict`); `unsupported_repository`: it refers to something outside the workspace, or has a format that is not known; `runner_outdated`: the pod's runner is of an older release and cannot do this"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    GitPullConflict:
+      description: |
+        Nothing was touched.
+        - `local_changes`: something is not committed or a merge is not finished; or a file git does not have, ignored ones too, is where an incoming one goes
+        - `diverged`: the branch has commits origin's has not
+        - `other_branch`: `branch` is not the one checked out
+        - `commit_not_found`: origin's branch has no commit `sha`
+        - `no_upstream`: no branch of origin is followed, or origin has it no more
+        - `run_active`, `repository_busy`: a run, or another git command, is at work; try again later
+        - `filters_in_use`: an incoming file goes through a filter such as git-lfs, which is not run here
+        - `unsupported_repository`: also an origin that is not https, a partial clone, a sparse checkout
+        - `runner_outdated`, `conflict`: as everywhere
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    FileConflict:
+      description: "Sandbox asleep and wake=false, or being deleted (`conflict`); `directory_not_empty`; `target_exists`; `runner_outdated`: the pod's runner is of an older release and cannot do this"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    VersionMismatch:
+      description: "The file is not of the version named (`version_mismatch`); `version` is the current one. Nothing was changed"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    FilesBusy:
+      description: "Too many files on their way at the moment, or the identity provider could not be asked about the token (`unavailable`)"
+      headers:
+        Retry-After: { schema: { type: integer }, description: Seconds after which to try again }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    FileTimeout:
+      description: "The pod did not answer in time (`timeout`). Its runner may have done it or not, or have been replaced by another meanwhile; it is not done later. Look before you repeat it"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unavailable:
       description: "The feature is not enabled on this server, or the identity provider could not be asked about the token (`unavailable`)"
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -2992,13 +3263,14 @@ components:
         error: { type: string, description: Human-readable message }
         code:
           type: string
-          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, runner_outdated]
+          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, runner_outdated, version_mismatch, directory_not_empty, target_exists, not_a_repository, unsupported_repository, local_changes, diverged, other_branch, commit_not_found, no_upstream, repository_busy, run_active, filters_in_use]
         request_id: { type: string }
         sync: { $ref: "#/components/schemas/GitSync", description: "Git check or sync errors: the record" }
         plan: { type: object, description: "invalid_plan of an apply: the plan with the problems per document" }
         rollback: { type: object, description: "invalid_plan or nothing_to_roll_back of a rollback: the rollback" }
         apply: { $ref: "#/components/schemas/Apply", description: "conflict of an apply: the apply the key or plan belongs to" }
         key_id: { type: string, description: "conflict of issuing an API key: the key this Idempotency-Key issued before" }
+        version: { type: string, description: "version_mismatch: the file's version now, empty when there is no such file" }
     CreateSandbox:
       type: object
       required: [name, slug, owner]
@@ -3614,11 +3886,19 @@ components:
       description: A file operation asked of the pod (the data of an fs.request event)
       properties:
         id: { type: string }
-        op: { type: string, enum: [list, read, write] }
+        op: { type: string, enum: [list, read, write, put, delete, move, git], description: "put: write with a condition, or over 16 MiB" }
         path: { type: string, description: "Relative to /workspace" }
         depth: { type: integer, description: "list: levels below path to include (1 = its entries)" }
         blob: { type: string, description: "write: the blob holding the content (GET /agent/blobs/{name})" }
-        mode: { type: string, description: "write: permissions of a file that is new, octal" }
+        mode: { type: string, description: "write, put: permissions of a file that is new, octal" }
+        to: { type: string, description: "move: the new path" }
+        recursive: { type: boolean, description: "delete: a directory with what is in it" }
+        if_version: { type: string, description: "put, delete, move: only the file of this version; empty: only when there is none" }
+        max_bytes: { type: integer, format: int64, description: "read, write, put: the server's file limit" }
+        versions: { type: boolean, description: "The answer may carry version, mode and code" }
+        until: { type: string, format: date-time, description: "How long somebody waits for the answer" }
+        instance: { type: integer, description: "delete, move, git pull: the instance whose runner is to do it" }
+        git: { $ref: "#/components/schemas/GitRequest", description: "git: what to do; the answer is a blob, JSON or the content" }
     FSResult:
       type: object
       required: [request, ok]
@@ -3631,7 +3911,88 @@ components:
         blob: { type: string, description: "read: the blob holding the content (POST /agent/blobs)" }
         size: { type: integer, format: int64, description: "read / write" }
         content_type: { type: string, description: read }
-        mode: { type: string, description: "write: the file's permissions now, octal" }
+        mode: { type: string, description: "read, write, put: the file's permissions now, octal" }
+        version: { type: string, description: "read, write, put, move: the file's version now; with version_mismatch the current one, empty when there is no file" }
+        code: { type: string, enum: [not_found, invalid, too_large, version_mismatch, directory_not_empty, target_exists, not_a_repository, unsupported_repository, local_changes, diverged, other_branch, commit_not_found, no_upstream, repository_busy, run_active, filters_in_use, fetch_failed, timeout], description: "Why it was not done" }
+    GitRequest:
+      type: object
+      required: [do]
+      properties:
+        do: { type: string, enum: [status, commits, history, content, diff, pull] }
+        rev: { type: string, description: "content, diff: a commit; pull: the commit to get to" }
+        branch: { type: string, description: "pull: the branch that must be checked out" }
+        limit: { type: integer, description: "commits, history" }
+    GitFile:
+      type: object
+      required: [path, status]
+      properties:
+        path: { type: string, description: Relative to /workspace }
+        old_path: { type: string, description: Renamed or copied from }
+        status: { type: string, enum: [modified, added, deleted, renamed, copied, type_changed, untracked, conflict] }
+        staged: { type: boolean, description: "/git/status: the index has a change" }
+        unstaged: { type: boolean, description: "/git/status: the working tree has one the index has not" }
+    GitStatus:
+      type: object
+      required: [repo, branch, head, upstream, ahead, behind, origin, dirty, files, truncated]
+      properties:
+        repo: { type: string, description: "The checkout's directory, relative to /workspace" }
+        branch: { type: [string, "null"], description: "null: a commit is checked out, not a branch" }
+        head: { type: string, description: "The commit; empty before the first one" }
+        upstream: { type: string, description: "origin/main; empty: none" }
+        ahead: { type: integer }
+        behind: { type: integer }
+        origin: { type: string, description: Without user and password }
+        dirty: { type: boolean, description: "A file git knows is changed; untracked files alone do not count" }
+        files: { type: array, items: { $ref: "#/components/schemas/GitFile" } }
+        truncated: { type: boolean }
+    GitCommits:
+      type: object
+      required: [commits, truncated]
+      properties:
+        truncated: { type: boolean, description: There are more }
+        commits:
+          type: array
+          items:
+            type: object
+            required: [sha, tree, ts, author, subject, pushed]
+            properties:
+              sha: { type: string }
+              tree: { type: string, description: "The same for two commits with the same files" }
+              ts: { type: integer, format: int64, description: "The author's date, Unix seconds" }
+              author: { type: string }
+              subject: { type: string }
+              pushed: { type: boolean, description: "In origin's default branch as last fetched; true when there is no origin" }
+    GitHistory:
+      type: object
+      required: [modified, versions, truncated]
+      properties:
+        modified: { type: boolean, description: "The file is not as in the last commit, or git does not know it" }
+        truncated: { type: boolean, description: There are more }
+        versions:
+          type: array
+          items:
+            type: object
+            required: [sha, ts, author, subject, path]
+            properties:
+              sha: { type: string }
+              ts: { type: integer, format: int64 }
+              author: { type: string }
+              subject: { type: string }
+              path: { type: string, description: "The file's path in that commit, relative to /workspace" }
+    GitDiff:
+      type: object
+      required: [diff, truncated, files]
+      properties:
+        diff: { type: string, description: "Unified, paths relative to the repository; of a binary file only that it differs" }
+        truncated: { type: boolean }
+        files: { type: array, items: { $ref: "#/components/schemas/GitFile" } }
+    GitPull:
+      type: object
+      required: [from, to, updated]
+      properties:
+        from: { type: string }
+        to: { type: string }
+        updated: { type: boolean, description: "false: the commit was there already" }
     FSEntry:
       type: object
       properties:
@@ -3639,6 +4000,8 @@ components:
         type: { type: string, enum: [file, dir, symlink, other] }
         size: { type: integer, format: int64 }
         mod_time: { type: string, format: date-time }
+        mode: { type: string, description: "Permissions, octal. Absent, like version, when the pod's runner is of an older release" }
+        version: { type: string, description: "Of a file: opaque, another one after every write, replacement, renaming or change of permissions. The one ETag has" }
     Apply:
       type: object
       description: One application of a bundle, continued by key

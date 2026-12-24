@@ -372,6 +372,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 		DefaultHarnessCommand: cfg.Kube.HarnessCommand, DefaultHarnessPermissions: cfg.Kube.HarnessPermissions,
 		DefaultHarnessInput: cfg.Kube.HarnessInput, EventRetention: cfg.Sandbox.EventRetention,
 		NoPartialText: cfg.Sandbox.PartialText != nil && !*cfg.Sandbox.PartialText,
+		Files:         cfg.Files,
 	}, log)
 	orch.ListenerPublishes = hasListener
 	if src := orch.StateSource(); src != nil {

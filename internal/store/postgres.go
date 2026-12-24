@@ -377,6 +377,14 @@ func (p *Postgres) GetBlob(ctx context.Context, name string) ([]byte, error) {
 	return data, err
 }
 
+func (p *Postgres) BlobSize(ctx context.Context, name string) (size int64, err error) {
+	err = p.pool.QueryRow(ctx, `SELECT octet_length(data) FROM blobs WHERE name=$1`, name).Scan(&size)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return size, err
+}
+
 func (p *Postgres) DeleteBlob(ctx context.Context, name string) error {
 	_, err := p.pool.Exec(ctx, `DELETE FROM blobs WHERE name=$1`, name)
 	return err

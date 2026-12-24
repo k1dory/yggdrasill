@@ -1,18 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +18,7 @@ import (
 
 // Limits of the workspace file operations.
 const (
-	maxFileBytes   = 16 << 20
+	maxFileBytes   = 16 << 20 // for a control plane that names no limit
 	maxListEntries = 5000
 )
 
@@ -39,6 +36,8 @@ func workspaceRoot() string {
 // is retried, and a request still unanswered is delivered again by the next poll.
 func serveFiles(ctx context.Context, c *client, root string) {
 	var after int64
+	// What was done and is not acknowledged: the request comes again and is not done twice.
+	done := map[string]model.FSResult{}
 	for ctx.Err() == nil {
 		var evs []model.Event
 		_, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/agent/fs/requests?after=%d&wait=30s", after), nil, &evs)
@@ -54,11 +53,25 @@ func serveFiles(ctx context.Context, c *client, root string) {
 				after = e.ID
 				continue
 			}
-			res := c.serveFile(ctx, root, req)
+			if req.Op == model.FSGit { // beside the others: a fetch takes its time
+				after = e.ID
+				go func() {
+					if err := c.postResult(ctx, c.serveGit(ctx, root, req)); err != nil {
+						fmt.Fprintln(os.Stderr, "agent-runner: git result not acknowledged:", err)
+					}
+				}()
+				continue
+			}
+			res, again := done[req.ID]
+			if !again {
+				res = c.serveFile(ctx, root, req)
+				done[req.ID] = res
+			}
 			if err := c.postResult(ctx, res); err != nil {
 				fmt.Fprintln(os.Stderr, "agent-runner: file result not acknowledged, will retry:", err)
 				break // the cursor stays: the next poll delivers this request again
 			}
+			delete(done, req.ID)
 			after = e.ID
 		}
 	}
@@ -102,51 +115,33 @@ func (c *client) serveFile(ctx context.Context, root string, req model.FSRequest
 	defer ws.Close()
 	rel, err := relPath(req.Path)
 	if err != nil {
-		res.Error = err.Error()
-		return res
+		return failed(res, req, refuse(model.FSInvalid, "%s", err))
 	}
 	switch req.Op {
 	case model.FSList:
-		entries, truncated, err := listDir(ws, rel, req.Depth)
-		if err != nil {
-			res.Error = fsError(err)
-			return res
-		}
-		res.OK, res.Entries, res.Truncated = true, entries, truncated
+		res.Entries, res.Truncated, err = listDir(ws, rel, req.Depth, req.Versions)
 	case model.FSRead:
-		data, ct, err := readFile(ws, rel)
-		if err != nil {
-			res.Error = fsError(err)
-			return res
+		res, err = c.sendFile(ctx, ws, rel, req)
+	case model.FSWrite, model.FSPut:
+		res, err = c.putFile(ctx, ws, rel, req)
+		if req.Mode == "" { // a control plane that names none refuses an answer with one
+			res.Mode = ""
 		}
-		var out struct {
-			Name string `json:"name"`
+		if !req.Versions {
+			res.Version = nil
 		}
-		if _, err := c.do(ctx, http.MethodPost, "/agent/blobs", data, &out); err != nil {
-			res.Error = "upload: " + err.Error()
-			return res
-		}
-		res.OK, res.Blob, res.Size, res.ContentType = true, out.Name, int64(len(data)), ct
-	case model.FSWrite:
-		data, err := c.fetchBlob(ctx, req.Blob)
-		if err != nil {
-			res.Error = "download: " + err.Error()
-			return res
-		}
-		c.files.Lock()
-		mode, err := writeFile(ws, rel, data, req.Mode)
-		c.files.Unlock()
-		if err != nil {
-			res.Error = fsError(err)
-			return res
-		}
-		res.OK, res.Size = true, int64(len(data))
-		if req.Mode != "" { // a control plane that names none refuses an answer with one
-			res.Mode = fmt.Sprintf("%04o", mode)
-		}
+	case model.FSDelete:
+		err = c.deletePath(ws, rel, req)
+	case model.FSMove:
+		res, err = c.movePath(ws, rel, req)
 	default:
-		res.Error = "unknown operation " + req.Op
+		err = errors.New(model.FSUnknownOp + req.Op)
 	}
+	res.Request = req.ID
+	if err != nil {
+		return failed(model.FSResult{Request: req.ID}, req, err)
+	}
+	res.OK = true
 	return res
 }
 
@@ -175,7 +170,7 @@ func fsError(err error) string {
 	return err.Error()
 }
 
-func listDir(ws *os.Root, rel string, depth int) ([]model.FSEntry, bool, error) {
+func listDir(ws *os.Root, rel string, depth int, versions bool) ([]model.FSEntry, bool, error) {
 	if depth < 1 {
 		depth = 1
 	}
@@ -184,7 +179,7 @@ func listDir(ws *os.Root, rel string, depth int) ([]model.FSEntry, bool, error) 
 		return nil, false, err
 	}
 	if !st.IsDir() {
-		return nil, false, errors.New(rel + ": not a directory")
+		return nil, false, refuse(model.FSInvalid, "%s: not a directory", rel)
 	}
 	var out []model.FSEntry
 	truncated := false
@@ -213,6 +208,9 @@ func listDir(ws *os.Root, rel string, depth int) ([]model.FSEntry, bool, error) 
 			info, err := de.Info()
 			if err == nil {
 				e.ModTime = info.ModTime().UTC()
+				if versions {
+					e.Mode, e.Version = octal(info), fileVersion(info)
+				}
 			}
 			switch {
 			case de.Type()&fs.ModeSymlink != 0:
@@ -240,83 +238,4 @@ func listDir(ws *os.Root, rel string, depth int) ([]model.FSEntry, bool, error) 
 		return nil, false, err
 	}
 	return out, truncated, nil
-}
-
-func readFile(ws *os.Root, rel string) ([]byte, string, error) {
-	st, err := ws.Stat(rel)
-	if err != nil {
-		return nil, "", err
-	}
-	if st.IsDir() {
-		return nil, "", errors.New(rel + ": is a directory")
-	}
-	if st.Size() > maxFileBytes {
-		return nil, "", fmt.Errorf("%s: too large (%d bytes, limit %d)", rel, st.Size(), maxFileBytes)
-	}
-	data, err := ws.ReadFile(rel)
-	if err != nil {
-		return nil, "", err
-	}
-	return data, http.DetectContentType(data), nil
-}
-
-// writeFile writes atomically (temporary file, then rename) inside the workspace root; parents are
-// created inside it too. A file that exists keeps its permissions, a new one gets those of want
-// (octal, "": 0644); the result is what it has.
-func writeFile(ws *os.Root, rel string, data []byte, want string) (fs.FileMode, error) {
-	if rel == "." {
-		return 0, errors.New("path is required")
-	}
-	mode := fs.FileMode(0o644)
-	if want != "" {
-		m, err := strconv.ParseUint(want, 8, 32)
-		if err != nil || m > 0o777 {
-			return 0, errors.New("mode: not an octal number up to 0777")
-		}
-		mode = fs.FileMode(m)
-	}
-	if st, err := ws.Stat(rel); err == nil && st.Mode().IsRegular() {
-		mode = st.Mode().Perm()
-	}
-	if dir := path.Dir(rel); dir != "." {
-		if err := ws.MkdirAll(dir, 0o755); err != nil {
-			return 0, err
-		}
-	}
-	tmp := rel + ".agent-runner.tmp"
-	_ = ws.Remove(tmp) // of a write cut short
-	err := func() error {
-		// Nobody else reads it before it has its permissions.
-		f, err := ws.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(data)
-		return errors.Join(err, f.Chmod(mode), f.Close())
-	}()
-	if err == nil {
-		err = ws.Rename(tmp, rel)
-	}
-	if err != nil {
-		_ = ws.Remove(tmp)
-		return 0, err
-	}
-	return mode, nil
-}
-
-func (c *client) fetchBlob(ctx context.Context, name string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/agent/blobs/"+name, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s: %s", resp.Status, bytes.TrimSpace(b))
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
 }

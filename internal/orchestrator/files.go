@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 
 // File transfer limits and the blob namespace used for them.
 const (
-	MaxFileBytes = 16 << 20
 	fsBlobPrefix = "fs/"
 	fsBlobTTL    = time.Hour
 )
@@ -55,9 +55,28 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
+	asked := req
 	req.Path = p
+	written := "" // the path that holds another file afterwards
 	switch req.Op {
-	case model.FSList, model.FSRead, model.FSWrite:
+	case model.FSList, model.FSRead:
+	case model.FSWrite, model.FSPut:
+		written = req.Path
+	case model.FSGit:
+		if req.Git == nil || hasDotDot(asked.Path) {
+			return nil, fmt.Errorf("%w: a git operation and a path without ..", ErrBadRequest)
+		}
+	case model.FSDelete, model.FSMove:
+		// Cleaning "a/../../b" would delete another path than the one that was meant.
+		if hasDotDot(asked.Path) || hasDotDot(asked.To) {
+			return nil, fmt.Errorf("%w: .. in the path", ErrBadRequest)
+		}
+		if req.Op == model.FSMove {
+			if req.To, err = CleanFSPath(req.To); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
+			}
+			written = req.To
+		}
 	default:
 		return nil, fmt.Errorf("%w: unknown file operation %q", ErrBadRequest, req.Op)
 	}
@@ -76,8 +95,18 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 			return nil, err
 		}
 	}
-	if req.Op == model.FSWrite {
-		undo, err := o.keepWritten(ctx, sandboxID, req.Path)
+	if timeout <= 0 {
+		timeout = time.Minute
+	}
+	req.Until, req.Versions, req.MaxBytes = time.Now().Add(timeout), true, o.Cfg.Files.MaxFile
+	deadline := time.After(timeout)
+	if req.Op == model.FSDelete || req.Op == model.FSMove || req.Op == model.FSGit && req.Git.Do == model.GitDoPull {
+		if req.Instance, err = o.awaitInstance(ctx, sandboxID, deadline); err != nil {
+			return nil, err
+		}
+	}
+	if written != "" {
+		undo, err := o.keepWritten(ctx, sandboxID, written)
 		if err != nil {
 			return nil, err
 		}
@@ -95,15 +124,14 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 	if err := o.emit(ctx, model.Event{SandboxID: sandboxID, Type: model.EventFSRequest, Data: string(b)}); err != nil {
 		return nil, err
 	}
-	if timeout <= 0 {
-		timeout = time.Minute
-	}
-	deadline := time.After(timeout)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-deadline:
+			if req.Instance != 0 {
+				return nil, fmt.Errorf("%w: no answer to %s %s: it may have been done or not, look before you repeat it", ErrTimeout, req.Op, req.Path)
+			}
 			return nil, fmt.Errorf("%w: no answer to %s %s", ErrTimeout, req.Op, req.Path)
 		case e := <-ch:
 			if e.Type != model.EventFSResult {
@@ -113,7 +141,35 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 			if json.Unmarshal([]byte(e.Data), &res) != nil || res.Request != req.ID {
 				continue
 			}
+			if !res.OK && strings.HasPrefix(res.Error, model.FSUnknownOp) {
+				return nil, ErrFilesOutdated
+			}
 			return &res, nil
+		}
+	}
+}
+
+// ErrFilesOutdated: the sandbox's runner is of a release that cannot do the file operation.
+var ErrFilesOutdated = fmt.Errorf("%w: the sandbox's runner is of an older release and cannot do this; put the sandbox to sleep and wake it on a current agent image", ErrConflict)
+
+func hasDotDot(p string) bool { return slices.Contains(strings.Split(p, "/"), "..") }
+
+// awaitInstance waits until the sandbox runs and says which instance does.
+func (o *Orchestrator) awaitInstance(ctx context.Context, sandboxID string, deadline <-chan time.Time) (int, error) {
+	for {
+		sb, err := o.Store.GetSandbox(ctx, sandboxID)
+		if err != nil {
+			return 0, err
+		}
+		if sb.Status == model.StatusRunning {
+			return sb.Instance, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-deadline:
+			return 0, fmt.Errorf("%w: the sandbox is %s, nothing was done", ErrTimeout, sb.Status)
+		case <-time.After(250 * time.Millisecond):
 		}
 	}
 }
@@ -121,8 +177,13 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 // PendingFS lists the file requests of a sandbox after event id after that have no answer
 // yet (runner side). Pages of requests are walked until an unanswered one is found or the
 // stream ends, so a long history of answered requests never hides a new one. Requests older
-// than ten minutes are not worth answering: the caller stopped waiting long ago.
+// than ten minutes, or than the caller waits, are not worth answering.
 func (o *Orchestrator) PendingFS(ctx context.Context, sandboxID string, after int64) ([]*model.Event, error) {
+	return o.PendingFSOf(ctx, sandboxID, 0, after)
+}
+
+// PendingFSOf is PendingFS for the runner of an instance: requests for another one are left out.
+func (o *Orchestrator) PendingFSOf(ctx context.Context, sandboxID string, instance int, after int64) ([]*model.Event, error) {
 	const page = 100
 	since := time.Now().Add(-10 * time.Minute)
 	var out []*model.Event
@@ -142,7 +203,8 @@ func (o *Orchestrator) PendingFS(ctx context.Context, sandboxID string, after in
 		}
 		for _, e := range reqs {
 			var req model.FSRequest
-			if json.Unmarshal([]byte(e.Data), &req) == nil && !answered[req.ID] {
+			if json.Unmarshal([]byte(e.Data), &req) == nil && !answered[req.ID] &&
+				(req.Instance == 0 || instance == 0 || req.Instance == instance) && (req.Until.IsZero() || time.Now().Before(req.Until)) {
 				out = append(out, e)
 			}
 		}

@@ -53,6 +53,16 @@ sandboxd:
                           # Conversations of sandboxes that exist are kept; egress counts of the deleted days are gone.
     partialText: true     # keep the text an agent is writing (messages/stream?partial=true): up to 4 database
                           # writes a second per run while an ACP agent writes; false = finished messages only
+  # Workspace files and attachments. memoryMiB: what contents on their way may take in sandboxd at a
+  # time (each twice its size), a tenant's at most half; a transfer waits for its share up to wait,
+  # then gets 503. At least four times maxFileMiB. A message's files wait in the pod's /tmp.
+  files:
+    maxFileMiB: 25
+    maxUploadFiles: 50
+    maxUploadMiB: 200
+    memoryMiB: 256
+    wait: 15s
+    transferTimeout: 2m
   preview:
     domain: preview.example.com
     authUrl: https://ai.example.com/api/preview/auth

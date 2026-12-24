@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -404,7 +403,7 @@ func (g *Gateway) fsRequests(w http.ResponseWriter, r *http.Request, id *identit
 	}
 	deadline := time.Now().Add(waitParam(r))
 	for {
-		out, err := g.Orch.PendingFS(r.Context(), id.SandboxID, after)
+		out, err := g.Orch.PendingFSOf(r.Context(), id.SandboxID, id.Instance, after)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -444,16 +443,12 @@ func (g *Gateway) fsResult(w http.ResponseWriter, r *http.Request, id *identity.
 
 // putBlob stores file content the pod read, under a name confined to its sandbox.
 func (g *Gateway) putBlob(w http.ResponseWriter, r *http.Request, id *identity.Identity) {
-	data, err := io.ReadAll(maxBytes(w, r.Body, orchestrator.MaxFileBytes))
+	data, done, err := receiveContent(g.Orch, w, r, id.Tenant)
 	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d bytes", orchestrator.MaxFileBytes))
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeReceiveErr(w, err)
 		return
 	}
+	defer done()
 	name := orchestrator.FSBlobName(id.SandboxID)
 	if err := g.Orch.Store.PutBlob(r.Context(), name, data); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -469,12 +464,8 @@ func (g *Gateway) getBlob(w http.ResponseWriter, r *http.Request, id *identity.I
 		writeErr(w, http.StatusNotFound, store.ErrNotFound)
 		return
 	}
-	data, err := g.Orch.Store.GetBlob(r.Context(), name)
+	err := sendBlob(g.Orch, w, r, id.Tenant, name, func([]byte) { w.Header().Set("Content-Type", "application/octet-stream") })
 	if err != nil {
 		writeOrchErr(w, err)
-		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Write(data)
 }

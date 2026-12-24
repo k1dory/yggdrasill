@@ -158,6 +158,15 @@ data:
       idle_check_every: {{ .Values.sandboxd.sandbox.idleCheckEvery }}
       event_retention: {{ .Values.sandboxd.sandbox.eventRetention }}
       partial_text: {{ .Values.sandboxd.sandbox.partialText }}
+    files:
+      {{- with .Values.sandboxd.files }}
+      max_file_bytes: {{ mul .maxFileMiB 1048576 }}
+      max_upload_files: {{ .maxUploadFiles }}
+      max_upload_bytes: {{ mul .maxUploadMiB 1048576 }}
+      memory_bytes: {{ mul .memoryMiB 1048576 }}
+      wait: {{ .wait }}
+      transfer_timeout: {{ .transferTimeout }}
+      {{- end }}
     preview:
       domain: {{ .Values.sandboxd.preview.domain }}
       auth_url: {{ .Values.sandboxd.preview.authUrl | quote }}

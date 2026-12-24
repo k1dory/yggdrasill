@@ -44,7 +44,8 @@ func TestReviewErrorCodesAreTheSpecEnum(t *testing.T) {
 	codes := []string{CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeConflict, CodeTooLarge,
 		CodeQuota, CodeUpstream, CodeTimeout, CodeInternal, CodeUnavailable, CodeInvalid,
 		CodeInvalidPlan, CodeNothingToRollBack, CodeUnreachable, CodeCredential, CodeStopped, CodeRateLimited, CodePreviewTaken,
-		CodeServicePort, CodeRunnerOutdated}
+		CodeServicePort, CodeRunnerOutdated, CodeVersionMismatch, CodeNotEmpty, CodeTargetExists, model.GitNoRepository}
+	codes = append(codes, gitConflicts...)
 	for status := 400; status < 600; status++ {
 		codes = append(codes, codeFor(status))
 	}

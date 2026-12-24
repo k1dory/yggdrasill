@@ -741,6 +741,8 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	w := watchCancel(ctx, c, run.ID)
 	defer w.release()
 	defer w.stop()
+	workingTree.Lock() // a pull through the API is finished first
+	defer workingTree.Unlock()
 	notice := workspaceRepo.ensure(w.ctx)
 	if notice != "" && !w.cancelled() {
 		c.postWhile(ctx, w.ctx, run.ID, []string{notice})

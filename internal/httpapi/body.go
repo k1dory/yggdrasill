@@ -9,8 +9,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-
-	"agent-sandbox/internal/orchestrator"
 )
 
 // Request bodies follow one policy, chosen by the class of the route. Every body is read
@@ -28,12 +26,6 @@ const (
 	documentBodyLimit = 1 << 20
 	// bundleBodyLimit bounds a plan or apply bundle (many documents).
 	bundleBodyLimit = 8 << 20
-	// MaxUploadFiles is how many files one multipart message may carry.
-	MaxUploadFiles = 8
-	// multipartBodyLimit is a whole multipart message: every file at its cap, plus room for
-	// the text field, the part headers and the boundaries. It also bounds what
-	// ParseMultipartForm can spill to temporary files.
-	multipartBodyLimit = MaxUploadFiles*orchestrator.MaxFileBytes + 1<<20
 	// multipartMemory is what ParseMultipartForm keeps in memory; larger files go to disk.
 	multipartMemory = 8 << 20
 )
@@ -44,13 +36,10 @@ func isMultipart(r *http.Request) bool {
 	return ct == "multipart/form-data"
 }
 
-// messageBodyLimit is the cap of POST /messages: multipart with files, or JSON.
-func messageBodyLimit(r *http.Request) int64 {
-	if isMultipart(r) {
-		return multipartBodyLimit
-	}
-	return jsonBodyLimit
-}
+// multipartLimit is a whole multipart message: its files at their cap together, plus room for the
+// text field, the part headers and the boundaries. It also bounds what ParseMultipartForm can spill
+// to temporary files.
+func (p *Platform) multipartLimit() int64 { return p.Orch.Cfg.Files.MaxUpload + 1<<20 }
 
 // maxBytes is http.MaxBytesReader on the server's own ResponseWriter. Over the limit it tells
 // net/http to close the connection rather than read the rest of the body first; it can tell

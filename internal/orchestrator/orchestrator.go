@@ -119,6 +119,8 @@ type Config struct {
 	EventRetention time.Duration
 	// NoPartialText: drafts (PutPartial) are not taken.
 	NoPartialText bool
+	// Files: limits of workspace files and attachments.
+	Files FileLimits
 }
 
 // SlugQuota: the static configuration has no per-slug limits.
@@ -173,6 +175,7 @@ type Orchestrator struct {
 	stopping map[string]bool      // sandboxes this replica is taking down right now
 	stopSeen map[string]time.Time // when the reconciler first saw a sandbox stopping with its pod alive
 	prune    pruneState           // the reconciler's walk over old events (event_retention.go)
+	transfer *transfers           // the memory for contents on their way (transfers.go)
 	leading  atomic.Bool
 	started  atomic.Bool
 }
@@ -203,7 +206,8 @@ func New(st store.Store, rt Runtime, ret Retirer, hub *events.Hub, cfg Config, l
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Orchestrator{Store: st, Runtime: rt, Retirer: ret, Hub: hub, Cfg: cfg, Log: log,
+	cfg.Files = cfg.Files.withDefaults()
+	return &Orchestrator{Store: st, Runtime: rt, Retirer: ret, Hub: hub, Cfg: cfg, Log: log, transfer: newTransfers(cfg.Files),
 		waking: map[string]bool{}, meta: map[string]sbMeta{},
 		stopping: map[string]bool{}, stopSeen: map[string]time.Time{}}
 }

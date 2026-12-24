@@ -121,6 +121,13 @@ func init() {
 	}
 	attempts["DELETE /v1/sandboxes/{id}/chats/{chat}"] = []attempt{{"/v1/sandboxes/{sb}/chats/main", nil, 403}}
 	attempts["DELETE /v1/sandboxes/{id}/chats/{chat}/messages"] = []attempt{{"/v1/sandboxes/{sb}/chats/main/messages", nil, 403}}
+	attempts["DELETE /v1/sandboxes/{id}/files"] = []attempt{{"/v1/sandboxes/{sb}/files?path=a", nil, 403}}
+	attempts["POST /v1/sandboxes/{id}/files/move"] = []attempt{{"/v1/sandboxes/{sb}/files/move", `{"from":"a","to":"b"}`, 403}}
+	for _, what := range []string{"status", "commits", "history?path=a", "content?path=a&rev=0123456", "diff"} {
+		name, _, _ := strings.Cut(what, "?")
+		attempts["GET /v1/sandboxes/{id}/git/"+name] = []attempt{{"/v1/sandboxes/{sb}/git/" + what, nil, 403}}
+	}
+	attempts["POST /v1/sandboxes/{id}/git/pull"] = []attempt{{"/v1/sandboxes/{sb}/git/pull", `{}`, 403}}
 	// Bindings are the admin's to write: a tenant is refused before the name is looked at.
 	attempts["DELETE /v1/bindings/{name}"] = []attempt{{"/v1/bindings/mine", nil, 403}, {"/v1/bindings/mine?tenant=alice", nil, 403}}
 }

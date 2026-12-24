@@ -387,6 +387,8 @@ type Store interface {
 	// prefix and which was created before t (file transfers that were never collected).
 	PutBlob(ctx context.Context, name string, data []byte) error
 	GetBlob(ctx context.Context, name string) ([]byte, error)
+	// BlobSize is the size of a blob, without reading it.
+	BlobSize(ctx context.Context, name string) (int64, error)
 	DeleteBlob(ctx context.Context, name string) error
 	DeleteBlobsBefore(ctx context.Context, prefix string, t time.Time) (int, error)
 

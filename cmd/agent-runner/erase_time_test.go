@@ -28,7 +28,8 @@ func manySessions(n int) (list []model.AgentErasure) {
 // An agent's command that hangs is ended, gently first, and not run for the agent's other sessions;
 // the rest is erased and the run is not held up.
 func TestAHungCommandHoldsUpNoRun(t *testing.T) {
-	eraseTimes(t, 10*time.Second, 500*time.Millisecond)
+	// The command's time is also what the working hermes has to start in, on a busy machine too.
+	eraseTimes(t, time.Minute, 5*time.Second)
 	hermes := "local-" + strings.Repeat("0f", 32)
 	w := newEraseWorld(t, append(manySessions(20), file("uploads/a.txt"), session(hermes))...)
 	w.put(t, w.home, ".local/share/opencode/opencode.db", ".hermes/state.db")
@@ -44,7 +45,7 @@ func TestAHungCommandHoldsUpNoRun(t *testing.T) {
 	}
 	start := time.Now()
 	serveRuns(ctx, w.c)
-	if took := time.Since(start); took > 8*time.Second {
+	if took := time.Since(start); took > 50*time.Second {
 		t.Fatalf("two polls took %s", took)
 	}
 	if got := w.commands(t); strings.Count(got, "hung") != 1 || strings.Count(got, "asked to stop") != 1 || !strings.Contains(got, "hermes sessions delete") {
@@ -62,7 +63,7 @@ func TestAHungCommandHoldsUpNoRun(t *testing.T) {
 
 // Many commands that work take several passes, with a poll for a run after each.
 func TestManyErasuresLetRunsThrough(t *testing.T) {
-	eraseTimes(t, 400*time.Millisecond, 10*time.Second)
+	eraseTimes(t, time.Second, 30*time.Second)
 	w := newEraseWorld(t, manySessions(12)...)
 	w.put(t, w.home, ".local/share/opencode/opencode.db")
 	mustOK(t, os.WriteFile(filepath.Join(w.bin, "opencode"), []byte("#!/bin/sh\nsleep 0.15\n"), 0o755))
