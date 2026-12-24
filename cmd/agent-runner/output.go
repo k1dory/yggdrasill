@@ -269,16 +269,23 @@ func (s *outputSpool) add(line string) (ok bool) {
 
 // read spools r's lines until EOF or a read error (readLines: an oversized line becomes a
 // notice), each also printed to the pod's stdout for kubectl logs and log shipping.
-func (s *outputSpool) read(r io.Reader, onLine func(string)) {
+func (s *outputSpool) read(r io.Reader, onLine func(string)) { s.readAs(r, onLine, nil) }
+
+// readAs is read with every line put through as (nil: as it is) before it is written anywhere.
+func (s *outputSpool) readAs(r io.Reader, onLine func(string), as func(string) string) {
 	lines := make(chan string)
 	go func() {
 		readLines(r, maxOutputLine, lines)
 		close(lines)
 	}()
 	for l := range lines {
+		seen := l
+		if as != nil {
+			l = as(l)
+		}
 		fmt.Println(l)
 		if onLine != nil {
-			onLine(l)
+			onLine(seen)
 		}
 		s.add(l)
 	}

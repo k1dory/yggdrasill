@@ -113,7 +113,7 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 	// has the wire before the connection delivers anything.
 	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
 	cl := &acpClient{emit: emit, permissions: os.Getenv("HARNESS_PERMISSIONS"), instructionsDelivered: delivered,
-		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), wire: wire, systemPrompt: wire.SystemPrompt,
+		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), tools: newToolIO(env), wire: wire, systemPrompt: wire.SystemPrompt,
 		pending: acpx.NewPending(), askTimeout: askTimeout(os.Getenv("HARNESS_ASK_TIMEOUT")),
 		resumePrompt: envValue(env, "SANDBOX_RESUME_PROMPT"), emitRequest: spool.emitKept,
 		abort: func() {
@@ -925,6 +925,8 @@ type acpClient struct {
 	// usageDir keeps the last cumulative usage of the sessions of an agent that reports one
 	// (acpUsage); "" keeps it in memory only.
 	usageDir string
+	// tools is what is written of tool calls' arguments and results; used with mu held.
+	tools toolIO
 
 	mu        sync.Mutex
 	msg       strings.Builder             // the agent message being streamed in chunks
@@ -1108,6 +1110,8 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		l := harness.ACPLine{Type: harness.ACPToolCall, ToolCallID: string(tc.ToolCallId), Title: tc.Title,
 			Kind: string(tc.Kind), Status: string(tc.Status)}
 		a.withDiffsLocked(&l, acpDiffs(tc.Content))
+		a.tools.saw(l.ToolCallID, tc.RawInput, tc.RawOutput, tc.Content, tc.Locations)
+		a.tools.put(&l)
 		a.emit(l.String())
 	case u.ToolCallUpdate != nil:
 		tu := u.ToolCallUpdate
@@ -1119,7 +1123,9 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		if tu.Title != nil {
 			l.Title = *tu.Title
 		}
+		a.tools.saw(l.ToolCallID, tu.RawInput, tu.RawOutput, tu.Content, tu.Locations)
 		if l.Status != "" || len(l.Diffs) > 0 {
+			a.tools.put(&l)
 			a.flushLocked()
 			a.emit(l.String())
 		}

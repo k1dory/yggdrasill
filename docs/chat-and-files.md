@@ -131,6 +131,7 @@ harness:
   instructions: file               # optional: file | env:NAME (default: system prompt, else a prefix)
   session_meta:                    # optional: _meta of every session request (agent-specific options)
     claudeCode: {options: {maxTurns: 200, promptSuggestions: false}}
+  tool_io: input                   # optional: off (default) | input | full: keep tool calls' arguments, results
   auth_method: api-key             # optional: the agent's authentication method (ACP authenticate)
 ```
 
@@ -182,6 +183,17 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
 - **Reasoning level.** `thought_level` (`HARNESS_THOUGHT_LEVEL`) is selected like the model,
   through the agent's configuration option of category `thought_level` (codex-acp
   `reasoning_effort`, OpenCode `effort`, Hermes `reasoning_effort`), by value or display name.
+- **Tool calls.** The conversation names the tools the agent used. `tool_io` keeps more: `input` the
+  arguments and the files a call touches, `full` its result as well. A reader gets them with
+  `?tools=full` on `/messages` and `/messages/stream`: a `tool` turn then has the call in `data`,
+  and its updates come as `tool_update` turns with the same `tool_call_id`. Each field is at most
+  16 KiB of JSON; a longer one is a string with its beginning and `input_truncated` or
+  `output_truncated`, and the rest is not kept. Arguments and results may hold secrets: the runner
+  replaces those it knows with `[masked]` (variables named like a token, key or password, passwords
+  in URLs, the pod's own key and token; from 8 characters), not what a tool found elsewhere. With
+  `stream-json` the harness writes its tool calls itself: they are in the raw output whatever the
+  setting, which then decides the masking and what `tools=full` shows. Codex's own `--json`
+  output is not read for this; its ACP adapter is.
 - **Session options.** `session_meta` (`HARNESS_SESSION_META`, at most 16 KiB of JSON) is the
   `_meta` of every session request: claude-agent-acp takes `claudeCode.options` from it
   (`maxTurns`, `maxBudgetUsd` — the turn ends with `budget_exhausted` —, `promptSuggestions`,
@@ -398,6 +410,7 @@ restarts and replicas and needs no second store. Each turn is `{id, run_id, role
 | `user`      | `run.queued` (the task or the message a run was created with), `input` events    |
 | `assistant` | text blocks of Claude Code `assistant` lines; Codex `agent_message` items        |
 | `tool`      | tool calls (`tool_use` blocks): the tool name                                    |
+| `tool_update` | progress and result of a tool call, only with `?tools=full`                    |
 | `system`    | run boundaries: `run done` / `run failed` / `run cancelled`, a rollout resume, a run that carries messages the previous one never took; `acp.session_reset` (in `data`): the earlier session could not be continued and the agent started a new one; `acp.undelivered` (in `data`): messages the agent did not get, or may not have (below) |
 | `log`       | any other harness output line, only with `?raw=true`                             |
 
