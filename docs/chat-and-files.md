@@ -173,10 +173,8 @@ lists the chat (without its title), and a sandbox whose delete it finishes keeps
 
 ### Another model for an existing sandbox
 
-A sandbox keeps the profile it was created with, `model.allowed` included: a model added to the
-profile later is offered by new sandboxes only, and no call changes an existing one (a rollout
-replaces the image, not the profile). List the models a sandbox may need when it is created; for one
-that lacks a model, create a new sandbox.
+Add it to `model.allowed` of the sandbox's profile: existing sandboxes offer it at once (see
+"Changing the list" below). The model used when none is asked for stays the one of creation.
 
 ### ACP harnesses
 
