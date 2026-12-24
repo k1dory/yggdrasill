@@ -190,6 +190,9 @@ type Config struct {
 		DefaultIdleTimeout time.Duration `yaml:"default_idle_timeout"`
 		ReadyTimeout       time.Duration `yaml:"ready_timeout"`
 		IdleCheckEvery     time.Duration `yaml:"idle_check_every"`
+		// EventRetention: events older than this are deleted, except the conversations of
+		// sandboxes that exist, unfinished runs and sandbox status changes. 0 (default): never.
+		EventRetention time.Duration `yaml:"event_retention"`
 	} `yaml:"sandbox"`
 	// Accounting: what GET /v1/usage prices and how much of the gateway traffic lands in the trace.
 	Accounting struct {
@@ -366,6 +369,10 @@ func Load(path string) (*Config, error) {
 	}
 	if c.AuthLimit.Burst < 0 || c.AuthLimit.Every < 0 {
 		return nil, fmt.Errorf("%s: auth_limit: burst and every must not be negative", path)
+	}
+	// Retried requests and file operations look back up to a day.
+	if d := c.Sandbox.EventRetention; d > 0 && d < 24*time.Hour {
+		return nil, fmt.Errorf("%s: sandbox.event_retention must be 0 (keep everything) or at least 24h", path)
 	}
 	switch c.Accounting.EgressTrace {
 	case "":

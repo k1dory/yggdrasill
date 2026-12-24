@@ -77,10 +77,10 @@ func (o *Orchestrator) OutputBatch(ctx context.Context, sandboxID, runID, batchI
 	return res, telemetry.End(span, err)
 }
 
-// FinishRunAttempt records the result of a run (see finishRunAttempt).
-func (o *Orchestrator) FinishRunAttempt(ctx context.Context, sandboxID, runID string, attempt, exitCode int, usage *model.Usage) error {
-	ctx, span := o.span(ctx, "Finish", sandboxAttr(sandboxID), runAttr(runID), attribute.Int("exit_code", exitCode))
-	return telemetry.End(span, o.finishRunAttempt(ctx, sandboxID, runID, attempt, exitCode, usage))
+// FinishRunResult records the result of a run (see finishRunResult).
+func (o *Orchestrator) FinishRunResult(ctx context.Context, sandboxID, runID string, res RunResult) error {
+	ctx, span := o.span(ctx, "Finish", sandboxAttr(sandboxID), runAttr(runID), attribute.Int("exit_code", res.ExitCode))
+	return telemetry.End(span, o.finishRunResult(ctx, sandboxID, runID, res))
 }
 
 // Reconcile is one pass of the background work (see reconcile), timed and traced: the

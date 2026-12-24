@@ -2278,6 +2278,12 @@ func (p *Postgres) SettleRunWithEvents(ctx context.Context, s Settle) (*model.Ru
 			return err
 		}
 		out = r
+		if s.Next != nil {
+			if err := createRunIn(ctx, tx, s.Next); err != nil {
+				// Not wrapped: an ErrConflict here must not read as "settled already".
+				return fmt.Errorf("queue the run after %s: %v", s.RunID, err)
+			}
+		}
 		if err := insertEventsTx(ctx, tx, r.Tenant, r.Slug, s.Events); err != nil {
 			return err
 		}

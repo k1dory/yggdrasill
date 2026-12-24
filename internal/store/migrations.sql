@@ -377,6 +377,20 @@ CREATE TRIGGER idempotency_keep_seeded BEFORE DELETE ON idempotency FOR EACH ROW
 -- query in StatusCounts.
 CREATE INDEX IF NOT EXISTS runs_unfinished_status ON runs (status) WHERE status IN ('queued', 'running');
 
+-- step 14: how far old events were deleted
+-- With an event retention set (sandbox.event_retention) old events are deleted in batches. Per
+-- sandbox and type: the highest id and the latest time deleted, written with the deletion, so a
+-- reader whose cursor is below is told that events are gone. Empty while nothing is deleted.
+CREATE TABLE IF NOT EXISTS events_pruned (
+    sandbox_id text NOT NULL,
+    type       text NOT NULL,
+    tenant     text NOT NULL DEFAULT '',
+    slug       text NOT NULL DEFAULT '',
+    through_id bigint NOT NULL,
+    through_at timestamptz NOT NULL,
+    PRIMARY KEY (sandbox_id, type)
+);
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

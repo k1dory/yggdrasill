@@ -123,6 +123,9 @@ type Settle struct {
 	Usage      *model.Usage
 	Attempt    int // > 0: only while the run is at this attempt
 	Events     []*model.Event
+	// Next, when set, is a run queued in the same transaction, only when RunID moved: what the
+	// settled run left for the next one. Its run.queued is one of Events.
+	Next *model.Run
 	// Sandbox, when set: only while the run's sandbox is still in this status (and at this
 	// revision, unless 0; ErrFenced otherwise), checked in the same transaction and held against a concurrent
 	// change of the sandbox until the commit. A stop cancels the run of the pod it stopped,
