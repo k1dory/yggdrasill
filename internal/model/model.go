@@ -519,6 +519,7 @@ type FSRequest struct {
 	Path  string `json:"path"`
 	Depth int    `json:"depth,omitempty"` // list: levels below Path to include (1 = Path's entries)
 	Blob  string `json:"blob,omitempty"`  // write: the blob holding the content to write
+	Mode  string `json:"mode,omitempty"`  // write: permissions of a file that is new, octal ("0755")
 }
 
 // FSEntry is one entry of a listing.
@@ -539,6 +540,7 @@ type FSResult struct {
 	Blob        string    `json:"blob,omitempty"`         // read: the blob holding the content
 	Size        int64     `json:"size,omitempty"`         // read / write
 	ContentType string    `json:"content_type,omitempty"` // read
+	Mode        string    `json:"mode,omitempty"`         // write: the file's permissions now, octal
 }
 
 // File operations.

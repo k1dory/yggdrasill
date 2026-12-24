@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,11 +133,15 @@ func (c *client) serveFile(ctx context.Context, root string, req model.FSRequest
 			res.Error = "download: " + err.Error()
 			return res
 		}
-		if err := writeFile(ws, rel, data); err != nil {
+		mode, err := writeFile(ws, rel, data, req.Mode)
+		if err != nil {
 			res.Error = fsError(err)
 			return res
 		}
 		res.OK, res.Size = true, int64(len(data))
+		if req.Mode != "" { // a control plane that names none refuses an answer with one
+			res.Mode = fmt.Sprintf("%04o", mode)
+		}
 	default:
 		res.Error = "unknown operation " + req.Op
 	}
@@ -253,26 +258,48 @@ func readFile(ws *os.Root, rel string) ([]byte, string, error) {
 	return data, http.DetectContentType(data), nil
 }
 
-// writeFile writes atomically (temporary file, then rename) inside the workspace root;
-// parents are created inside it too.
-func writeFile(ws *os.Root, rel string, data []byte) error {
+// writeFile writes atomically (temporary file, then rename) inside the workspace root; parents are
+// created inside it too. A file that exists keeps its permissions, a new one gets those of want
+// (octal, "": 0644); the result is what it has.
+func writeFile(ws *os.Root, rel string, data []byte, want string) (fs.FileMode, error) {
 	if rel == "." {
-		return errors.New("path is required")
+		return 0, errors.New("path is required")
+	}
+	mode := fs.FileMode(0o644)
+	if want != "" {
+		m, err := strconv.ParseUint(want, 8, 32)
+		if err != nil || m > 0o777 {
+			return 0, errors.New("mode: not an octal number up to 0777")
+		}
+		mode = fs.FileMode(m)
+	}
+	if st, err := ws.Stat(rel); err == nil && st.Mode().IsRegular() {
+		mode = st.Mode().Perm()
 	}
 	if dir := path.Dir(rel); dir != "." {
 		if err := ws.MkdirAll(dir, 0o755); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	tmp := rel + ".agent-runner.tmp"
-	if err := ws.WriteFile(tmp, data, 0o644); err != nil {
-		return err
+	_ = ws.Remove(tmp) // of a write cut short
+	err := func() error {
+		// Nobody else reads it before it has its permissions.
+		f, err := ws.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(data)
+		return errors.Join(err, f.Chmod(mode), f.Close())
+	}()
+	if err == nil {
+		err = ws.Rename(tmp, rel)
 	}
-	if err := ws.Rename(tmp, rel); err != nil {
+	if err != nil {
 		_ = ws.Remove(tmp)
-		return err
+		return 0, err
 	}
-	return nil
+	return mode, nil
 }
 
 func (c *client) fetchBlob(ctx context.Context, name string) ([]byte, error) {
