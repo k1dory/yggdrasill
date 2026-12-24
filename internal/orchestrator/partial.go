@@ -12,6 +12,10 @@ import (
 
 // PutPartial records what the run's agent is writing and wakes the streams that show it.
 func (o *Orchestrator) PutPartial(ctx context.Context, run *model.Run, d harness.Draft) error {
+	if o.Cfg.NoPartialText {
+		// What a control plane without the call answers: the runner sends no more for this run.
+		return fmt.Errorf("%w: partial text is turned off (sandbox.partial_text)", store.ErrNotFound)
+	}
 	if run.Status != model.RunRunning {
 		return fmt.Errorf("%w: run is %s", ErrConflict, run.Status)
 	}

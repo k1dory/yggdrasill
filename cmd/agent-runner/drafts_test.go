@@ -157,3 +157,11 @@ func TestDraftsAndTheControlPlane(t *testing.T) {
 		t.Fatalf("key %q, %d calls", key, old.calls)
 	}
 }
+
+func TestALongDraftGoesLessOften(t *testing.T) {
+	for length, want := range map[int]time.Duration{10: draftInterval, 4000: draftInterval, 16000: time.Second, harness.MaxDraft: 4096 * time.Millisecond} {
+		if got := draftPause(length); got != want {
+			t.Errorf("%d characters: %v, want %v", length, got, want)
+		}
+	}
+}

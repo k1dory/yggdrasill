@@ -28,10 +28,13 @@ type drafts struct {
 	text []rune
 }
 
-// draftInterval is the least time between two sends, draftRetry after one that failed.
+// draftInterval is the least time between two sends, draftRetry after one that failed. The control
+// plane writes the whole draft each time, so a long one goes less often: at most draftRate
+// characters are written per second, which is a send every 4 s at MaxDraft.
 const (
 	draftInterval = 250 * time.Millisecond
 	draftRetry    = 2 * time.Second
+	draftRate     = 16000
 )
 
 func newDrafts() *drafts {
@@ -90,6 +93,10 @@ func (d *drafts) since(key string, sent int) (harness.Draft, bool) {
 	return harness.Draft{MessageKey: d.key, Kind: d.kind, Offset: sent, Text: string(d.text[sent:])}, true
 }
 
+func draftPause(length int) time.Duration {
+	return max(draftInterval, time.Duration(length)*time.Second/draftRate)
+}
+
 // send posts the draft as it grows until ctx ends or the control plane does not know the call (an
 // older release).
 func (d *drafts) send(ctx context.Context, c *client, runID string) {
@@ -109,6 +116,7 @@ func (d *drafts) send(ctx context.Context, c *client, runID string) {
 			switch {
 			case err == nil:
 				key, sent = p.MessageKey, p.Offset+len([]rune(p.Text))
+				pause = draftPause(sent)
 			case code == http.StatusConflict:
 				// The control plane has lost the beginning: all of it again.
 				key, sent = "", 0

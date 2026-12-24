@@ -91,12 +91,16 @@ func TestKnownSecretsAreMasked(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := newToolIO([]string{"GH_TOKEN=tok\"en/value", "INDEX=https://me:s3cretpass@pypi.example.com/x", "SHORT_TOKEN=abc",
-		"TOKEN_FILE=/etc/some/file", "HARNESS_AUTH_METHOD=some-api-key", "PLAIN=ordinary-value"})
+		"TOKEN_FILE=/etc/some/file", "HARNESS_AUTH_METHOD=some-api-key", "PLAIN=ordinary-value",
+		"GIT_AUTHOR_NAME=Alice Example", "GIT_AUTHOR_EMAIL=alice@example.com", "CA_AUTHORITY=authority.example", "SSH_AUTH_SOCK=/run/agent.sock",
+		"NPM_AUTH=npm-value-1", "OAUTH_CODE=oauth-value-1", "BASICAUTH=basic-value-1", "PROXY_AUTHORIZATION=proxy-value-1"})
 	for in, want := range map[string]string{
 		`raw tok"en/value`:                         "raw [masked]",
 		`{"a":"tok\"en/value"}`:                    `{"a":"[masked]"}`,
 		"tok%22en%2Fvalue":                         "[masked]",
 		"https://me:s3cretpass@pypi.example.com/x": "https://me:[masked]@pypi.example.com/x",
+		"Author: Alice Example <alice@example.com> authority.example /run/agent.sock": "Author: Alice Example <alice@example.com> authority.example /run/agent.sock",
+		"npm-value-1 oauth-value-1 basic-value-1 proxy-value-1":                       "[masked] [masked] [masked] [masked]",
 		keyLine: "[masked]",
 		"abc /etc/some/file some-api-key ordinary-value publiclyvisiblepubliclyvisiblepublic": "abc /etc/some/file some-api-key ordinary-value publiclyvisiblepubliclyvisiblepublic",
 	} {

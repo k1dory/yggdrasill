@@ -115,6 +115,8 @@ type Config struct {
 	// EventRetention: events older than this are deleted by the reconciler (store.EventPruner says
 	// what is kept whatever its age). 0: never.
 	EventRetention time.Duration
+	// NoPartialText: drafts (PutPartial) are not taken.
+	NoPartialText bool
 }
 
 // SlugQuota: the static configuration has no per-slug limits.
