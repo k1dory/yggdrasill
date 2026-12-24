@@ -382,6 +382,8 @@ type Run struct {
 	UsageByModel []Usage `json:"usage_by_model,omitempty"`
 	// ChatID is the chat the run is part of; "": the sandbox's main one.
 	ChatID string `json:"chat_id,omitempty"`
+	// ErasedAt: the conversation was deleted and the run has no text any more, only what it cost.
+	ErasedAt *time.Time `json:"erased_at,omitempty"`
 	// RequestedModel is the model the run was asked to start on; "": the profile's.
 	RequestedModel string `json:"requested_model,omitempty"`
 	// AgentVersion is the agent image that executed the run (set when the run is claimed), and
@@ -702,6 +704,8 @@ type Chat struct {
 	SandboxID string    `json:"sandbox_id"`
 	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"created_at"`
+	// ErasedAt (memory store): the chat was deleted.
+	ErasedAt *time.Time `json:"-"`
 }
 
 // Event is one line of the sandbox event stream (agent output, status changes, egress).
@@ -763,6 +767,8 @@ const (
 	EventEgressOK  = "egress.allow" // data: Egress JSON
 	EventEgressDen = "egress.deny"
 	EventRollout   = "rollout" // data: Rollout JSON
+	// EventChatErased: what was said before it is deleted. data: the chat, "main", or "*" for all.
+	EventChatErased = "chat.erased"
 	// EventRunPartial is never stored: it tells the replicas that the draft of a run of the sandbox changed.
 	EventRunPartial = "run.partial"
 )
