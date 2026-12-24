@@ -156,6 +156,7 @@ type Orchestrator struct {
 	Retirer  Retirer
 	Policies PolicyGuard // optional
 	Quotas   Quotas      // optional: nil = Cfg
+	Profiles Profiles    // optional: nil = the list of models a sandbox was created with
 	Hub      *events.Hub
 	Cfg      Config
 	Log      *slog.Logger
@@ -1041,7 +1042,7 @@ func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, 
 		if err != nil {
 			return nil, err
 		}
-		if requested, err = requestedModel(sb, to.Model); err != nil {
+		if requested, err = o.requestedModel(ctx, sb, to.Model); err != nil {
 			return nil, err
 		}
 	}
@@ -1138,6 +1139,8 @@ func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string,
 	e := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text, Model: r.RequestedModel}
 	if requested != nil {
 		e.Model = *requested
+	} else if _, err := o.requestedModel(ctx, sb, e.Model); err != nil {
+		return err // the run is on a model its profile no longer allows
 	}
 	if err := o.Store.AppendRunInput(ctx, e); err != nil {
 		return err
@@ -1225,8 +1228,12 @@ func (o *Orchestrator) claim(ctx context.Context, sandboxID string, stamp store.
 		if err != nil {
 			return nil, false, err
 		}
-		if q.RequestedModel != "" && !stamp.SwitchesModel {
-			if err := o.refuseModel(ctx, q); err != nil {
+		why, err := o.cannotRunOn(ctx, q, stamp.SwitchesModel)
+		if err != nil {
+			return nil, false, err
+		}
+		if why != "" {
+			if err := o.refuseModel(ctx, q, why); err != nil {
 				return nil, false, err
 			}
 			continue

@@ -22,7 +22,11 @@ const leaked = "ghp_SECRET_VALUE_42"
 // configStack wires the configuration services exactly as sandboxd does (internal/app).
 func configStack(t *testing.T) (*stack, *bindings.Guard) {
 	t.Helper()
-	s := newStack(t)
+	return configStackOn(t, newStack(t))
+}
+
+func configStackOn(t *testing.T, s *stack) (*stack, *bindings.Guard) {
+	t.Helper()
 	pols := policy.FromPolicies(
 		&policy.Policy{Slug: "backend-dev", Tenants: []string{"alice"}, Allow: []policy.Rule{{Host: "api.github.com", Paths: []string{"/**"}}}},
 	)
