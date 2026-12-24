@@ -189,6 +189,15 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   check that such a command uses them, so `allowed` is for commands that do. The list is not
   enforced at the gateway: an agent may still call another model its policy lets it reach. A run's
   `usage_by_model` splits its usage when there was more than one.
+- **Changing the list.** A new revision of the profile that changes `model.allowed` holds at once for
+  its existing sandboxes, without a restart, also when their agent names a pinned revision. This is
+  how a sandbox gets a new model. A model taken off the list is refused from the next message on (400
+  with the models that are left, also for `POST /runs/{run}/input` to a run on it); a run queued for
+  it is not started and the conversation gets the `refused` turn; a turn in progress goes on, and so
+  does what its open conversation accepted before. Only `model.allowed` travels: a revision that
+  changes anything in `harness`, `model.name`, `model.env` or `env` is for new sandboxes, and
+  existing ones keep the list they were created with, as they do when the profile is deleted. So
+  publish a revocation without other changes; for good, close the model in the policy.
 - **Authentication.** An agent that refuses `session/new` with "Authentication required" names
   its methods in `initialize` (`authMethods`); `auth_method` makes the runner `authenticate`
   with one of them before the session (codex-acp: `api-key`, with the key in the environment).

@@ -568,6 +568,25 @@ func (s *Service) Resolve(ctx context.Context, tenant, agentRef string, admin bo
 			return nil, fmt.Errorf("environment %s: %w", as.Environment, err)
 		}
 	}
+	launch := es.launch()
+	launch.Image, launch.Instructions = image, as.Instructions
+	// A shared agent's connections are shared ones: name them so from the caller's scope.
+	var conns []string
+	for _, c := range as.Connections {
+		if agent.Tenant == "" && tenant != "" && !strings.HasPrefix(c, res.SharedPrefix) {
+			c = res.SharedPrefix + c
+		}
+		conns = append(conns, c)
+	}
+	return &Resolved{
+		Agent: agent, Environment: env, AgentRef: res.RefOf(agent, tenant), EnvironmentRef: res.RefOf(env, agent.Tenant), Connections: conns,
+		AgentSpec: as, EnvSpec: es, Image: image,
+		Launch: launch,
+	}, nil
+}
+
+// launch is what the environment gives a sandbox; the image and the instructions are Resolve's.
+func (es *EnvironmentSpec) launch() model.Launch {
 	// The profile's variables, model settings first. Model name and instructions are not
 	// variables: the runtime exports them itself (SANDBOX_MODEL, ANTHROPIC_MODEL,
 	// SANDBOX_INSTRUCTIONS) so a profile cannot carry anything under a platform name.
@@ -581,30 +600,18 @@ func (s *Service) Resolve(ctx context.Context, tenant, agentRef string, admin bo
 	if len(envVars) == 0 {
 		envVars = nil
 	}
-	// A shared agent's connections are shared ones: name them so from the caller's scope.
-	var conns []string
-	for _, c := range as.Connections {
-		if agent.Tenant == "" && tenant != "" && !strings.HasPrefix(c, res.SharedPrefix) {
-			c = res.SharedPrefix + c
-		}
-		conns = append(conns, c)
+	return model.Launch{
+		HarnessCommand: es.Harness.Command, HarnessResumeCommand: es.Harness.ResumeCommand,
+		ResumePrompt: es.Harness.ResumePrompt, HarnessInput: es.Harness.Input, ChatIdle: intOf(es.Harness.ChatIdle),
+		HarnessPermissions: es.Harness.Permissions, HarnessAuthMethod: es.Harness.AuthMethod,
+		HarnessMode: es.Harness.Mode, HarnessMCP: es.Harness.MCP, HarnessThoughtLevel: es.Harness.ThoughtLevel,
+		HarnessSessionMeta: sessionMetaJSON(es.Harness.SessionMeta), HarnessInstructions: es.Harness.Instructions,
+		HarnessAskTimeout: intOf(es.Harness.AskTimeout), HarnessToolIO: es.Harness.ToolIO,
+		Model: es.Model.Name, AllowedModels: es.Model.Allowed, Env: envVars, HarnessFiles: es.Harness.Files,
+		CPURequest: es.Resources.CPURequest, CPULimit: es.Resources.CPULimit,
+		MemoryRequest: es.Resources.MemoryRequest, MemoryLimit: es.Resources.MemoryLimit,
+		VolumeSize: es.Resources.VolumeSize, RuntimeClass: es.RuntimeClass,
 	}
-	return &Resolved{
-		Agent: agent, Environment: env, AgentRef: res.RefOf(agent, tenant), EnvironmentRef: res.RefOf(env, agent.Tenant), Connections: conns,
-		AgentSpec: as, EnvSpec: es, Image: image,
-		Launch: model.Launch{
-			Image: image, HarnessCommand: es.Harness.Command, HarnessResumeCommand: es.Harness.ResumeCommand,
-			ResumePrompt: es.Harness.ResumePrompt, HarnessInput: es.Harness.Input, ChatIdle: intOf(es.Harness.ChatIdle),
-			HarnessPermissions: es.Harness.Permissions, HarnessAuthMethod: es.Harness.AuthMethod,
-			HarnessMode: es.Harness.Mode, HarnessMCP: es.Harness.MCP, HarnessThoughtLevel: es.Harness.ThoughtLevel,
-			HarnessSessionMeta: sessionMetaJSON(es.Harness.SessionMeta), HarnessInstructions: es.Harness.Instructions,
-			HarnessAskTimeout: intOf(es.Harness.AskTimeout), HarnessToolIO: es.Harness.ToolIO,
-			Model: es.Model.Name, AllowedModels: es.Model.Allowed, Instructions: as.Instructions, Env: envVars, HarnessFiles: es.Harness.Files,
-			CPURequest: es.Resources.CPURequest, CPULimit: es.Resources.CPULimit,
-			MemoryRequest: es.Resources.MemoryRequest, MemoryLimit: es.Resources.MemoryLimit,
-			VolumeSize: es.Resources.VolumeSize, RuntimeClass: es.RuntimeClass,
-		},
-	}, nil
 }
 
 // sessionMetaJSON is spec.harness.session_meta as the pod gets it (HARNESS_SESSION_META).
