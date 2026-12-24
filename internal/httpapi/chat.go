@@ -53,6 +53,7 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/files/content", p.auth(p.writeFile))
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}/files", p.auth(p.deleteFile))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/files/move", p.auth(p.moveFile))
+	p.gitRoutes(mux)
 }
 
 // MessageRequest is the JSON body of POST /messages.

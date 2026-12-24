@@ -1317,6 +1317,7 @@ const (
 	CodeVersionMismatch   = "version_mismatch"     // 412: the file is not of the version the request names
 	CodeNotEmpty          = "directory_not_empty"  // 409: deleting a directory needs recursive
 	CodeTargetExists      = "target_exists"        // 409: a rename never replaces
+	// Those of /git are the runner's: gitConflicts (409) and model.GitNoRepository (404).
 )
 
 func codeFor(status int) string {

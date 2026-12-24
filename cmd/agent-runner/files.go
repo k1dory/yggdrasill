@@ -53,6 +53,15 @@ func serveFiles(ctx context.Context, c *client, root string) {
 				after = e.ID
 				continue
 			}
+			if req.Op == model.FSGit { // beside the others: a fetch takes its time
+				after = e.ID
+				go func() {
+					if err := c.postResult(ctx, c.serveGit(ctx, root, req)); err != nil {
+						fmt.Fprintln(os.Stderr, "agent-runner: git result not acknowledged:", err)
+					}
+				}()
+				continue
+			}
 			res, again := done[req.ID]
 			if !again {
 				res = c.serveFile(ctx, root, req)
