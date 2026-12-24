@@ -79,6 +79,12 @@ func addDocker(pod *corev1.Pod, c PodConfig, pull corev1.PullPolicy) {
 			ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"agent-docker", "healthy"}}},
 			PeriodSeconds: 1, TimeoutSeconds: 6, FailureThreshold: 90,
 		},
+		// A restart ends every nested container, so only an engine that has not answered for five
+		// minutes gets one: a node under load or a long build must not look like a hang.
+		LivenessProbe: &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"agent-docker", "healthy"}}},
+			PeriodSeconds: 30, TimeoutSeconds: 10, FailureThreshold: 10,
+		},
 		Resources: corev1.ResourceRequirements{Requests: quantities(d.CPURequest, d.MemoryRequest), Limits: limits},
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(true),

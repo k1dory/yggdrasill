@@ -25,7 +25,7 @@ type volumes struct {
 	data    string // <name>/_data, podman's
 	records string // <name>.json
 	podman  func(ctx context.Context, args ...string) error
-	seen    map[string]bool // volumes the engine has had in this process's time
+	seen    map[string]volume // volumes the engine has, as recorded
 }
 
 type volume struct {
@@ -41,7 +41,7 @@ var (
 )
 
 func newVolumes(dir string) *volumes {
-	return &volumes{data: filepath.Join(dir, "volumes"), records: filepath.Join(dir, "records"), seen: map[string]bool{},
+	return &volumes{data: filepath.Join(dir, "volumes"), records: filepath.Join(dir, "records"), seen: map[string]volume{},
 		podman: func(ctx context.Context, args ...string) error {
 			c := exec.CommandContext(ctx, "podman", args...)
 			c.Stdout, c.Stderr = nil, os.Stderr
@@ -141,7 +141,7 @@ func createArgs(name string, rec volume) []string {
 func (v *volumes) run(ctx context.Context, api *healthChecks, every time.Duration) {
 	for {
 		var list struct{ Volumes []volume }
-		if err := api.get(ctx, "/volumes", &list); err == nil {
+		if err := api.get(ctx, apiTimeout, "/volumes", &list); err == nil {
 			v.sync(list.Volumes)
 		}
 		if !sleep(ctx, every) {
@@ -157,7 +157,9 @@ func (v *volumes) sync(list []volume) {
 			continue
 		}
 		now[vol.Name] = true
-		if v.seen[vol.Name] { // labels and options never change
+		// A volume's labels and options never change, but it can be removed and made again with
+		// others between two looks.
+		if old, ok := v.seen[vol.Name]; ok && maps.Equal(old.Labels, vol.Labels) && maps.Equal(old.Options, vol.Options) {
 			continue
 		}
 		b, err := json.Marshal(vol)
@@ -171,7 +173,7 @@ func (v *volumes) sync(list []volume) {
 			log.Printf("volume %s: record: %v", vol.Name, err)
 			continue
 		}
-		v.seen[vol.Name] = true
+		v.seen[vol.Name] = vol
 	}
 	for name := range v.seen {
 		if !now[name] {

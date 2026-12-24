@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -73,5 +75,43 @@ func TestHealthChecksRunForContainersThatHaveOne(t *testing.T) {
 	}
 	if checked.Load() < 3 || wrong.Load() != 0 {
 		t.Fatalf("%d checks, %d unexpected requests", checked.Load(), wrong.Load())
+	}
+}
+
+// A hung engine answers nothing. A check gets the time it asks for and some more, an ordinary
+// request its own limit; neither waits for ever.
+func TestAHungEngineDoesNotHoldARequest(t *testing.T) {
+	for _, c := range []struct{ timeout, want time.Duration }{
+		{0, checkTimeout + checkSlack}, {5 * time.Minute, 5*time.Minute + checkSlack},
+	} {
+		if got := (&healthConfig{Timeout: c.timeout}).limit(); got != c.want {
+			t.Errorf("a check with timeout %s may take %s, want %s", c.timeout, got, c.want)
+		}
+	}
+	var hc healthConfig
+	if err := json.Unmarshal([]byte(`{"Test":["CMD","true"],"Timeout":7000000000}`), &hc); err != nil || hc.Timeout != 7*time.Second {
+		t.Errorf("timeout %s (%v), want the container's own", hc.Timeout, err)
+	}
+	dir, err := os.MkdirTemp("/tmp", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "s")) // connections are accepted, never served
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- newHealthChecks(filepath.Join(dir, "s")).get(context.Background(), 50*time.Millisecond, "/containers/json", nil)
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%v, want a timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request still waits")
 	}
 }

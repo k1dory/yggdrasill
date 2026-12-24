@@ -26,7 +26,7 @@ LABEL io.agent-sandbox.podman.image="${PODMAN_IMAGE}" io.agent-sandbox.buildkit.
 # engine's own settings replace them. uid 1000 is the base's `podman`, with its subordinate ids
 # inside the pod's 65536.
 RUN rm -rf /etc/containers/containers.conf /etc/containers/*.conf.d/20-image_build.conf /home/podman/.config \
- && test "$(id -u podman)" = 1000 && grep -q '^podman:' /etc/subuid && command -v pasta crun newuidmap >/dev/null
+ && test "$(id -u podman)" = 1000 && grep -q '^podman:' /etc/subuid && command -v pasta crun newuidmap /usr/libexec/podman/catatonit >/dev/null
 # A drop-in, and a late one: the base's vendor drop-in names its own runtime and is read after
 # /etc/containers/containers.conf.
 COPY images/agent-docker/containers.conf /etc/containers/containers.conf.d/90-agent-sandbox.conf
@@ -41,4 +41,6 @@ RUN ln -s agent-docker /usr/local/bin/agent-crun && ln -s agent-docker /usr/loca
 ENV HOME=/var/lib/agent-docker-private/home XDG_RUNTIME_DIR=/var/lib/agent-docker-private/xdg TMPDIR=/var/lib/agent-docker/tmp
 USER 1000:1000
 WORKDIR /
-ENTRYPOINT ["/usr/local/bin/agent-docker"]
+# Containers' monitors and what podman leaves behind end up with PID 1, which has to reap them;
+# in agent-docker itself that would take the exit statuses of its own children away.
+ENTRYPOINT ["/usr/libexec/podman/catatonit", "--", "/usr/local/bin/agent-docker"]

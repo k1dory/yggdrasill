@@ -42,7 +42,7 @@ for want in '    tracing:' 'enabled: true' 'endpoint: "http://tempo:4318"' 'prot
 # settings are there; without the cluster network it must fail.
 for unwanted in 'kind: ValidatingAdmissionPolicy' 'kind: DaemonSet' 'seccomp_profile'; do hasnt "$unwanted" "$on" "docker off (default)"; done
 dk=$(render --set agent.docker.enabled=true --set network.type=cluster --set "network.cluster.gatewayNodeCIDRs={10.0.0.1/32}" --set "network.cluster.gatewaySourceCIDRs={10.0.0.1/32}" --set agent.docker.image.repository=r/agent-docker --set agent.docker.image.tag=v1)
-for want in 'kind: ValidatingAdmissionPolicyBinding' 'validationActions: ["Deny"]' 'failurePolicy: Fail' 'kind: DaemonSet' "c.image == 'r/agent-docker:v1'" 'seccomp_profile'; do
+for want in 'kind: ValidatingAdmissionPolicyBinding' 'validationActions: ["Deny"]' 'failurePolicy: Fail' 'kind: DaemonSet' 'maxUnavailable: "100%"' "c.image == 'r/agent-docker:v1'" 'seccomp_profile'; do
   has "$want" "$dk" "docker on"
 done
 ! render --set agent.docker.enabled=true --set network.type=vlan >/dev/null 2>&1 || ci_die "helm: agent.docker outside the cluster network must fail"

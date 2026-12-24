@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -28,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -36,9 +38,15 @@ const (
 	// relayIP is the relay's address inside the rootless network namespace, where the nested
 	// containers' bridges are. Link-local, held by that namespace's loopback: no published port
 	// of the pod can collide with it.
-	relayIP  = "169.254.77.1"
-	stopTime = 8 * time.Second // how long a container has after SIGTERM when the pod ends
-	builder  = "sandbox"       // the buildx builder's name (BUILDX_BUILDER in the agent container)
+	relayIP = "169.254.77.1"
+	builder = "sandbox" // the buildx builder's name (BUILDX_BUILDER in the agent container)
+
+	// The end, whatever caused it: containers, then the engine's own processes. Together well
+	// within the pod's grace period (30 s by default), part of which the agent container takes.
+	stopTime  = 8 * time.Second          // a container's, from SIGTERM to SIGKILL
+	stopLimit = stopTime + 5*time.Second // podman's, for stopping all of them
+	partTime  = 5 * time.Second          // a process of the engine's, after its containers
+	buildTime = partTime - 1*time.Second // buildkitd's, within that of the process around it
 )
 
 // layout is where the sidecar keeps its files. Nothing under /run: podman puts a directory of its
@@ -90,7 +98,7 @@ func main() {
 	case "serve":
 		err = serve(ctx, l)
 	case "netns": // inside `podman unshare --rootless-netns`
-		err = serveNetns(ctx, l)
+		err = serveNetns(ctx, l, os.Stdin)
 	case "healthy":
 		err = healthy(ctx, l)
 	default:
@@ -102,7 +110,8 @@ func main() {
 }
 
 // serve starts everything and lives as long as all of it does: one part gone ends the process,
-// and the kubelet starts the sidecar again.
+// and the kubelet starts the sidecar again. Its containers end with it, so whichever way it
+// ends they are stopped in order first, while what is left of the engine still runs.
 func serve(ctx context.Context, l layout) error {
 	if net.ParseIP(l.gw) == nil {
 		return fmt.Errorf("GATEWAY_IP %q is not an address", l.gw)
@@ -143,20 +152,14 @@ func serve(ctx context.Context, l layout) error {
 	if err := vols.restore(ctx, errors.Is(err, fs.ErrNotExist)); err != nil {
 		return fmt.Errorf("volumes: %w", err)
 	}
-	// The engine outlives the signal: containers whose data is kept get to stop in order first.
-	term := ctx
-	ctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	defer cancel(nil)
-	go func() {
-		select {
-		case <-term.Done():
-			stopContainers(ctx)
-			cancel(nil)
-		case <-ctx.Done():
-		}
-	}()
+	// up ends with the signal or with the first part to go; ctx, the engine's, only after the
+	// containers have stopped.
+	up, down := context.WithCancelCause(ctx)
+	defer down(nil)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
 	// podman itself pulls from the pod's namespace, not from the containers'.
-	registry, err := registryEnv(ctx, cancel, newRelay(l, root), l)
+	registry, err := registryEnv(ctx, down, newRelay(l, root), l)
 	if err != nil {
 		return err
 	}
@@ -164,39 +167,55 @@ func serve(ctx context.Context, l layout) error {
 	if err := writeClientEnv(l, root, registry); err != nil {
 		return err
 	}
-	run := func(name string, extraEnv []string, args ...string) *exec.Cmd {
-		c := exec.CommandContext(ctx, args[0], args[1:]...)
-		c.Env = append(os.Environ(), extraEnv...)
+	var parts sync.WaitGroup
+	run := func(name string, c *exec.Cmd) {
 		c.Stdout, c.Stderr = os.Stderr, os.Stderr
-		c.Cancel = func() error { return c.Process.Signal(syscall.SIGTERM) }
-		c.WaitDelay = 10 * time.Second
+		c.WaitDelay = partTime
 		if err := c.Start(); err != nil {
-			cancel(fmt.Errorf("%s: %w", name, err))
-			return c
+			down(fmt.Errorf("%s: %w", name, err))
+			return
 		}
-		go func() { cancel(fmt.Errorf("%s ended: %v", name, c.Wait())) }()
-		return c
+		parts.Go(func() { down(fmt.Errorf("%s ended: %v", name, c.Wait())) })
 	}
-	run("podman", registry,
-		"podman", "system", "service", "--time=0", "unix://"+l.dockerSock())
+	service := exec.CommandContext(ctx, "podman", "system", "service", "--time=0", "unix://"+l.dockerSock())
+	service.Env = append(os.Environ(), registry...)
+	service.Cancel = func() error { return service.Process.Signal(syscall.SIGTERM) }
+	run("podman", service)
 	api := newHealthChecks(l.dockerSock())
 	go api.run(ctx)
 	go vols.run(ctx, api, 2*time.Second)
-	run("netns", nil, "podman", "unshare", "--rootless-netns", "agent-docker", "netns")
-	<-ctx.Done()
-	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
-		return err
+	netns := exec.CommandContext(ctx, "podman", "unshare", "--rootless-netns", "agent-docker", "netns")
+	// podman keeps a signal to itself and would leave the process inside running: that one ends
+	// when its input does.
+	hold, err := netns.StdinPipe()
+	if err != nil {
+		down(err)
+	} else {
+		netns.Cancel = hold.Close
+		run("netns", netns)
 	}
-	return nil
+	<-up.Done()
+	err = context.Cause(up)
+	if !errors.Is(err, context.Canceled) {
+		log.Printf("%v: stopping the containers", err)
+	}
+	stopContainers(ctx)
+	cancel()
+	parts.Wait()
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
 }
 
 // stopContainers gives a database the time to close its files. The kubelet signals the sidecar
 // after the agent container is gone, with what is left of the pod's grace period.
 func stopContainers(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, stopTime+5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, stopLimit)
 	defer cancel()
 	c := exec.CommandContext(ctx, "podman", "stop", "--all", "--time", strconv.Itoa(int(stopTime.Seconds())))
 	c.Stderr = os.Stderr
+	c.WaitDelay = time.Second
 	if err := c.Run(); err != nil {
 		log.Printf("stopping containers: %v", err)
 	}
@@ -217,8 +236,8 @@ func registryEnv(ctx context.Context, cancel context.CancelCauseFunc, rl *relay,
 }
 
 // serveNetns runs in the rootless network namespace: the relay on relayIP and buildkitd, whose
-// RUN steps use this namespace as their host network.
-func serveNetns(ctx context.Context, l layout) error {
+// RUN steps use this namespace as their host network. It ends with its input (serve).
+func serveNetns(ctx context.Context, l layout, in io.Reader) error {
 	if err := addLoopbackAddress(relayIP); err != nil {
 		return err
 	}
@@ -228,6 +247,7 @@ func serveNetns(ctx context.Context, l layout) error {
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	go func() { _, _ = io.Copy(io.Discard, in); cancel(nil) }()
 	rl := newRelay(l, root)
 	go func() { cancel(fmt.Errorf("relay: %w", rl.serveTransparent(ctx, relayIP))) }()
 	registry, err := registryEnv(ctx, cancel, rl, l)
@@ -239,12 +259,11 @@ func serveNetns(ctx context.Context, l layout) error {
 	bk.Env = append(os.Environ(), registry...)
 	bk.Stdout, bk.Stderr = os.Stderr, os.Stderr
 	bk.Cancel = func() error { return bk.Process.Signal(syscall.SIGTERM) }
-	bk.WaitDelay = 10 * time.Second
+	bk.WaitDelay = buildTime
 	if err := bk.Start(); err != nil {
 		return err
 	}
-	go func() { cancel(fmt.Errorf("buildkitd ended: %v", bk.Wait())) }()
-	<-ctx.Done()
+	cancel(fmt.Errorf("buildkitd ended: %v", bk.Wait())) // the first cause stays
 	return context.Cause(ctx)
 }
 
@@ -281,7 +300,8 @@ func writeBuilder(ctx context.Context, l layout) error {
 }
 
 // healthy: the Docker API answers and buildkitd accepts connections. The kubelet's startup
-// probe; the agent container starts after it passes.
+// probe, after which the agent container starts, and its liveness probe. It asks for nothing
+// that waits for the engine's locks: a long pull or build is not a hung engine.
 func healthy(ctx context.Context, l layout) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
