@@ -11,8 +11,9 @@ import (
 // group and what left the group (a daemon in a session of its own, as Hermes's gateway).
 // SIGTERM first (a daemon drains on it), SIGKILL after groupKillDelay to what is still there. It
 // returns when nothing of it is alive, so the run is not over, and the next one does not start,
-// while the last one still writes into the home and the workspace. When the runner itself is
-// stopping (ctx) it returns at once; the kill is awaited on the runner's way out (groupKills).
+// while the last one still writes into the home and the workspace. Only when the runner itself is
+// stopping (ctx) is the wait bounded, by what the output and the result need of the shutdown
+// budget; the kill is then awaited on the runner's way out (groupKills).
 func endGroup(ctx context.Context, cmd *exec.Cmd) {
 	gone := make(chan struct{})
 	kill := time.Now().Add(groupKillDelay)
@@ -22,9 +23,11 @@ func endGroup(ctx context.Context, cmd *exec.Cmd) {
 		defer close(gone)
 		endLeftovers(cmd, kill)
 	}()
+	late := make(chan struct{})
+	defer atShutdown(ctx, drainReserve+finishReserve, func() { close(late) })()
 	select {
 	case <-gone:
-	case <-ctx.Done():
+	case <-late:
 	}
 }
 
