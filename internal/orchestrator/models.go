@@ -21,26 +21,44 @@ type ModelChoice struct {
 	Models []string `json:"models"`
 }
 
-// Models are the models the sandbox's profile allows (spec.model), as they were when the sandbox
-// was created.
-func Models(sb *model.Sandbox) ModelChoice {
+// Profiles says which models may be asked for in a sandbox besides its own now
+// (catalog.Service.AllowedModels).
+type Profiles interface {
+	AllowedModels(ctx context.Context, sb *model.Sandbox) ([]string, error)
+}
+
+// Models are the models that may be asked for in the sandbox now: what every message and run is
+// checked against.
+func (o *Orchestrator) Models(ctx context.Context, sb *model.Sandbox) (ModelChoice, error) {
 	c := ModelChoice{Models: []string{}}
-	if l := sb.Launch; l != nil && l.Model != "" {
-		c.Default, c.Models = l.Model, append(c.Models, l.Model)
-		for _, m := range l.AllowedModels {
-			if m != l.Model {
-				c.Models = append(c.Models, m)
-			}
+	l := sb.Launch
+	if l == nil || l.Model == "" {
+		return c, nil
+	}
+	allowed := l.AllowedModels
+	if o.Profiles != nil {
+		var err error
+		if allowed, err = o.Profiles.AllowedModels(ctx, sb); err != nil {
+			return c, err
 		}
 	}
-	return c
+	c.Default, c.Models = l.Model, append(c.Models, l.Model)
+	for _, m := range allowed {
+		if m != l.Model {
+			c.Models = append(c.Models, m)
+		}
+	}
+	return c, nil
 }
 
 // requestedModel is name as runs and messages keep it: "" for the profile's own model.
-func requestedModel(sb *model.Sandbox, name string) (string, error) {
-	c := Models(sb)
-	if name == "" || name == c.Default {
+func (o *Orchestrator) requestedModel(ctx context.Context, sb *model.Sandbox, name string) (string, error) {
+	if name == "" || sb.Launch != nil && name == sb.Launch.Model {
 		return "", nil
+	}
+	c, err := o.Models(ctx, sb)
+	if err != nil {
+		return "", err
 	}
 	if slices.Contains(c.Models, name) {
 		return name, nil
@@ -52,8 +70,8 @@ func requestedModel(sb *model.Sandbox, name string) (string, error) {
 }
 
 // CheckModel says whether a message to the sandbox may ask for the model.
-func CheckModel(sb *model.Sandbox, name string) error {
-	_, err := requestedModel(sb, name)
+func (o *Orchestrator) CheckModel(ctx context.Context, sb *model.Sandbox, name string) error {
+	_, err := o.requestedModel(ctx, sb, name)
 	return err
 }
 
@@ -67,9 +85,31 @@ func (o *Orchestrator) takes(sb *model.Sandbox, r *model.Run, requested string) 
 	return r.RequestedModel == requested
 }
 
-// refuseModel ends the queued run q, which asks for a model the pod's runner cannot put the agent on
-// (it is of an older release): the conversation says so instead of an answer by another model.
-func (o *Orchestrator) refuseModel(ctx context.Context, q *model.Run) error {
+// cannotRunOn says why the queued run q cannot start on the model it asks for ("": it can): the
+// profile no longer allows it, or the pod's runner is of a release that cannot change it.
+func (o *Orchestrator) cannotRunOn(ctx context.Context, q *model.Run, switches bool) (why string, err error) {
+	if q.RequestedModel == "" {
+		return "", nil
+	}
+	sb, err := o.Store.GetSandbox(ctx, q.SandboxID)
+	if err != nil {
+		return "", err
+	}
+	c, err := o.Models(ctx, sb)
+	switch {
+	case err != nil:
+		return "", err
+	case !slices.Contains(c.Models, q.RequestedModel):
+		return "the sandbox's profile no longer allows it; it allows: " + strings.Join(c.Models, ", "), nil
+	case !switches:
+		return "the sandbox's runner is of a release that cannot change the model: restart the sandbox on the current one", nil
+	}
+	return "", nil
+}
+
+// refuseModel ends the queued run q, which cannot start on the model it asks for: the conversation
+// says why instead of an answer by another model.
+func (o *Orchestrator) refuseModel(ctx context.Context, q *model.Run, why string) error {
 	queued, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: q.SandboxID, RunID: q.ID, Types: []string{model.EventRunQueued}, Limit: 1})
 	if err != nil {
 		return err
@@ -81,7 +121,7 @@ func (o *Orchestrator) refuseModel(ctx context.Context, q *model.Run) error {
 			for _, e := range append(queued, input...) {
 				ids = append(ids, e.ID)
 			}
-			line := harness.ModelLine(r.RequestedModel, "the sandbox's runner is of a release that cannot change the model: restart the sandbox on the current one", ids)
+			line := harness.ModelLine(r.RequestedModel, why, ids)
 			evs = []*model.Event{{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunOutput, Data: line.String()},
 				{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(model.RunFailed)}}
 			return nil, evs

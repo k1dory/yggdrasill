@@ -73,7 +73,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 	if sb.Status == model.StatusDeleting {
 		return nil, "", false, fmt.Errorf("%w: sandbox is being deleted", ErrConflict)
 	}
-	requested, err := requestedModel(sb, to.Model)
+	requested, err := o.requestedModel(ctx, sb, to.Model)
 	if err != nil {
 		return nil, "", false, err
 	}
