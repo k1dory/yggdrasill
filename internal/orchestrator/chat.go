@@ -335,6 +335,8 @@ func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[stri
 		}
 		m.Role, m.Text = role, text
 		switch role {
+		case model.RoleAssistant:
+			m.MessageKey = harness.MessageKey(e.Data)
 		case model.RoleRequest, model.RoleResolved, model.RoleCommands, model.RoleSystem:
 			m.Data = json.RawMessage(e.Data)
 		}

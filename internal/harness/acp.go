@@ -45,6 +45,7 @@ type ACPLine struct {
 	Type       string    `json:"type"`
 	SessionID  string    `json:"session_id,omitempty"`
 	Text       string    `json:"text,omitempty"`
+	MessageKey string    `json:"message_key,omitempty"` // message, thought: the key its drafts were sent under (Draft)
 	ToolCallID string    `json:"tool_call_id,omitempty"`
 	Title      string    `json:"title,omitempty"`
 	Kind       string    `json:"kind,omitempty"`

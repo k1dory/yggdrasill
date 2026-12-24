@@ -106,7 +106,7 @@ func (t *pgTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, d pgx.TraceBa
 // pgTables are the tables of migrations.sql: the only names an operation label may carry.
 var pgTables = func() map[string]bool {
 	m := map[string]bool{}
-	for _, g := range regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS ([a-z_]+)`).FindAllStringSubmatch(migrations, -1) {
+	for _, g := range regexp.MustCompile(`(?i)CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS ([a-z_]+)`).FindAllStringSubmatch(migrations, -1) {
 		m[strings.ToLower(g[1])] = true
 	}
 	return m

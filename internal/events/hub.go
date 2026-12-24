@@ -63,13 +63,15 @@ func (h *Hub) subscribe(sandboxID string, f filter) (<-chan model.Event, func())
 }
 
 // Publish delivers e to current subscribers without blocking (slow clients drop events;
-// they recover from the persisted log via ?after=).
+// they recover from the persisted log via ?after=). An EventRunPartial is no event of the log: it
+// only wakes the readers that name its type.
 func (h *Hub) Publish(e model.Event) {
+	draft := e.Type == model.EventRunPartial
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, key := range [2]string{e.SandboxID, All} {
 		for ch, f := range h.subs[key] {
-			if f != nil && !f[e.Type] {
+			if draft || f != nil && !f[e.Type] {
 				continue
 			}
 			select {
@@ -79,7 +81,7 @@ func (h *Hub) Publish(e model.Event) {
 			}
 		}
 		for ch, f := range h.wakes[key] {
-			if f != nil && !f[e.Type] {
+			if f != nil && !f[e.Type] || f == nil && draft {
 				continue
 			}
 			select {

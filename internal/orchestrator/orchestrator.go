@@ -1248,6 +1248,7 @@ func (o *Orchestrator) outputBatch(ctx context.Context, sandboxID, runID, batchI
 			l.Usage, l.UsageTotal = &u, mode == harness.Total
 		}
 		l.Session, _ = harness.ParseSession(data)
+		l.MessageKey = harness.MessageKey(data)
 		b.Lines[i] = l
 	}
 	res, err := o.Store.AppendRunOutput(ctx, b)

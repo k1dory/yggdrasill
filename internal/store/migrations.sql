@@ -398,6 +398,21 @@ CREATE TABLE IF NOT EXISTS events_pruned (
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS input_offered bigint;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS input_taken bigint;
 
+-- step 16: the text an agent is writing now
+-- One draft per run, overwritten several times a second while a message is written and shown to
+-- clients that ask (messages/stream?partial=true). Unlogged: a crash may lose it, the finished
+-- message is in events. No reference to runs: it would take a lock on the run's row.
+CREATE UNLOGGED TABLE IF NOT EXISTS run_partials (
+    run_id      text PRIMARY KEY,
+    sandbox_id  text NOT NULL,
+    message_key text NOT NULL,
+    kind        text NOT NULL,
+    text        text NOT NULL,
+    done        boolean NOT NULL,
+    updated_at  timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS run_partials_sandbox ON run_partials (sandbox_id);
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.
