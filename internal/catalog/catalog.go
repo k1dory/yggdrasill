@@ -88,6 +88,10 @@ type HarnessSpec struct {
 	// AskTimeout is how many seconds a request waits for a person with permissions "ask" before
 	// it is refused (a question: cancelled). 0: 900.
 	AskTimeout *int `yaml:"ask_timeout,omitempty" json:"ask_timeout,omitempty"`
+	// ToolIO is what is kept of tool calls beside their names, status and diffs: "off" (the
+	// default), "input" (the arguments, the files) or "full" (and the results). They may carry
+	// secrets the runner does not know of.
+	ToolIO string `yaml:"tool_io,omitempty" json:"tool_io,omitempty"`
 	// AuthMethod is the id of the authentication method an "acp" harness is told to use
 	// (ACP authenticate, one of the agent's advertised authMethods), e.g. codex-acp's api-key.
 	// Empty: the agent is not asked to authenticate.
@@ -316,6 +320,11 @@ func (s *Service) validate(ctx context.Context, kind, tenant string, raw json.Ra
 			}
 		default:
 			return nil, fmt.Errorf("%w: spec.harness.mcp must be %s or %s", ErrInvalid, harness.MCPAuto, harness.MCPAlways)
+		}
+		switch e.Harness.ToolIO {
+		case "", harness.ToolIOOff, harness.ToolIOInput, harness.ToolIOFull:
+		default:
+			return nil, fmt.Errorf("%w: spec.harness.tool_io must be %s, %s or %s", ErrInvalid, harness.ToolIOOff, harness.ToolIOInput, harness.ToolIOFull)
 		}
 		if l := e.Harness.ThoughtLevel; l != "" {
 			if e.Harness.Input != harness.InputACP {
@@ -573,8 +582,8 @@ func (s *Service) Resolve(ctx context.Context, tenant, agentRef string, admin bo
 			HarnessPermissions: es.Harness.Permissions, HarnessAuthMethod: es.Harness.AuthMethod,
 			HarnessMode: es.Harness.Mode, HarnessMCP: es.Harness.MCP, HarnessThoughtLevel: es.Harness.ThoughtLevel,
 			HarnessSessionMeta: sessionMetaJSON(es.Harness.SessionMeta), HarnessInstructions: es.Harness.Instructions,
-			HarnessAskTimeout: intOf(es.Harness.AskTimeout),
-			Model:             es.Model.Name, Instructions: as.Instructions, Env: envVars, HarnessFiles: es.Harness.Files,
+			HarnessAskTimeout: intOf(es.Harness.AskTimeout), HarnessToolIO: es.Harness.ToolIO,
+			Model: es.Model.Name, Instructions: as.Instructions, Env: envVars, HarnessFiles: es.Harness.Files,
 			CPURequest: es.Resources.CPURequest, CPULimit: es.Resources.CPULimit,
 			MemoryRequest: es.Resources.MemoryRequest, MemoryLimit: es.Resources.MemoryLimit,
 			VolumeSize: es.Resources.VolumeSize, RuntimeClass: es.RuntimeClass,

@@ -64,6 +64,8 @@ type Launch struct {
 	HarnessSessionMeta string `json:"harness_session_meta,omitempty"`
 	// HarnessAskTimeout is how many seconds a request waits for a person (permissions ask; 0: 900).
 	HarnessAskTimeout int `json:"harness_ask_timeout,omitempty"`
+	// HarnessToolIO is what is kept of tool calls' arguments and results: off (default), input, full.
+	HarnessToolIO string `json:"harness_tool_io,omitempty"`
 	// HarnessInstructions is how an "acp" harness gets the instructions: "", file or env:NAME.
 	HarnessInstructions string `json:"harness_instructions,omitempty"`
 	Model               string `json:"model,omitempty"`        // exported as SANDBOX_MODEL and ANTHROPIC_MODEL
@@ -103,7 +105,7 @@ func PlatformEnv(name string) bool {
 	switch name {
 	case "GATEWAY_IP", "GATEWAY_CA_FILE", "REGISTRAR_URL", "API_URL", "CERT_DIR", "HOME",
 		"HARNESS_CMD", "HARNESS_RESUME_CMD", "HARNESS_INPUT", "HARNESS_CHAT_IDLE", "HARNESS_PERMISSIONS", "HARNESS_AUTH_METHOD",
-		"HARNESS_MODE", "HARNESS_MCP", "HARNESS_THOUGHT_LEVEL", "HARNESS_SESSION_META", "HARNESS_INSTRUCTIONS", "HARNESS_ASK_TIMEOUT":
+		"HARNESS_MODE", "HARNESS_MCP", "HARNESS_THOUGHT_LEVEL", "HARNESS_SESSION_META", "HARNESS_INSTRUCTIONS", "HARNESS_ASK_TIMEOUT", "HARNESS_TOOL_IO":
 		return true
 	}
 	return false
@@ -444,6 +446,8 @@ const (
 	RoleResolved = "resolved"
 	// RoleCommands: the slash commands the agent offers now (the whole list each time it changes).
 	RoleCommands = "commands"
+	// RoleToolUpdate: the progress or the result of a tool call (only with tools=full).
+	RoleToolUpdate = "tool_update"
 )
 
 // ConversationEvents are the event types a sandbox's conversation (Message) is derived from.

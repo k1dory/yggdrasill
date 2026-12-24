@@ -244,6 +244,28 @@ func (o *Orchestrator) closeRun(ctx context.Context, sandboxID, runID string) (*
 // (next is the id to continue from). raw also includes harness output lines that are not
 // turns, as role log.
 func (o *Orchestrator) Messages(ctx context.Context, sandboxID string, after int64, limit int, raw bool) (msgs []model.Message, next int64, err error) {
+	return o.Conversation(ctx, sandboxID, after, limit, View{Raw: raw})
+}
+
+// View is what a reader of the conversation asked for beside its turns.
+type View struct {
+	Raw   bool // output lines that are not turns, as role log
+	Tools bool // tool turns with their data, and the updates of tool calls (role tool_update)
+
+	toolIO string // the profile's harness.tool_io
+}
+
+// Conversation is Messages with a choice of view.
+func (o *Orchestrator) Conversation(ctx context.Context, sandboxID string, after int64, limit int, v View) (msgs []model.Message, next int64, err error) {
+	if v.Tools {
+		sb, err := o.Store.GetSandbox(ctx, sandboxID)
+		if err != nil {
+			return nil, after, err
+		}
+		if sb.Launch != nil {
+			v.toolIO = sb.Launch.HarnessToolIO
+		}
+	}
 	if limit <= 0 {
 		limit = 500
 	}
@@ -256,7 +278,7 @@ func (o *Orchestrator) Messages(ctx context.Context, sandboxID string, after int
 	next = after
 	for _, e := range evs {
 		next = e.ID
-		if m, ok := o.message(ctx, *e, runs, raw); ok {
+		if m, ok := o.message(ctx, *e, runs, v); ok {
 			msgs = append(msgs, m)
 		}
 	}
@@ -268,10 +290,10 @@ func (o *Orchestrator) Messages(ctx context.Context, sandboxID string, after int
 
 // ToMessage converts one event of the stream into a conversation turn, if it is one.
 func (o *Orchestrator) ToMessage(ctx context.Context, e model.Event, raw bool) (model.Message, bool) {
-	return o.message(ctx, e, map[string]*model.Run{}, raw)
+	return o.message(ctx, e, map[string]*model.Run{}, View{Raw: raw})
 }
 
-func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[string]*model.Run, raw bool) (model.Message, bool) {
+func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[string]*model.Run, v View) (model.Message, bool) {
 	m := model.Message{ID: e.ID, RunID: e.RunID, At: e.At}
 	switch e.Type {
 	case model.EventRunQueued:
@@ -299,8 +321,14 @@ func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[stri
 		return m, true
 	case model.EventRunOutput:
 		role, text := harness.ParseMessage(e.Data)
+		if v.Tools && (role == "" || role == model.RoleTool) {
+			if r, t, data := harness.ToolTurn(e.Data, v.toolIO); r != "" {
+				m.Role, m.Text, m.Data = r, t, data
+				return m, true
+			}
+		}
 		if role == "" {
-			if !raw {
+			if !v.Raw {
 				return m, false
 			}
 			role, text = model.RoleLog, e.Data
