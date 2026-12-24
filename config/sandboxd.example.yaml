@@ -8,8 +8,14 @@ api_token: "${SANDBOXD_API_TOKEN}"
 # max_ttl caps their lifetime (0 = keys may be permanent).
 # CI jobs exchange their provider's OIDC ID token for a short-lived tenant key under a CITrust
 # the tenant registered (docs/ci-auth.md); max_ttl caps the key lifetime a trust may grant (1h).
+# Off until enabled (left out, it stays on where it is in use: max_ttl set or CITrusts exist).
 # ci_auth:
+#   enabled: true
 #   max_ttl: 1h
+# Registered Git repositories the platform syncs settings from (docs/git-adapters.md). Off until
+# enabled (left out, it stays on where GitRepositories exist).
+# git_sync:
+#   enabled: true
 api_keys:
   max_ttl: 0s
 # POST /v1/auth/ci and failed bearer tokens are limited per client address: burst attempts at

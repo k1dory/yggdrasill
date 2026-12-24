@@ -271,6 +271,10 @@ func (p *Platform) readFile(w http.ResponseWriter, r *http.Request) {
 	}
 	q := &query{r: r}
 	wake := q.boolean("wake", true)
+	if q.err != nil {
+		writeErr(w, http.StatusBadRequest, q.err)
+		return
+	}
 	res, err := p.Orch.FS(r.Context(), sb.ID, model.FSRequest{Op: model.FSRead, Path: r.URL.Query().Get("path")}, wake, fsTimeout(sb))
 	if err != nil {
 		writeOrchErr(w, err)
@@ -329,6 +333,11 @@ func (p *Platform) writeWorkspaceFile(r *http.Request, sandboxID, target string,
 	if err != nil || cp == "." {
 		return nil, fmt.Errorf("%w: path is required", orchestrator.ErrBadRequest)
 	}
+	q := &query{r: r}
+	wake := q.boolean("wake", true)
+	if q.err != nil {
+		return nil, fmt.Errorf("%w: %w", orchestrator.ErrBadRequest, q.err)
+	}
 	sb, err := p.Orch.Get(r.Context(), sandboxID)
 	if err != nil {
 		return nil, err
@@ -338,7 +347,6 @@ func (p *Platform) writeWorkspaceFile(r *http.Request, sandboxID, target string,
 		return nil, err
 	}
 	defer p.Orch.Store.DeleteBlob(r.Context(), blob) //nolint:errcheck
-	wake := (&query{r: r}).boolean("wake", true)
 	res, err := p.Orch.FS(r.Context(), sandboxID, model.FSRequest{Op: model.FSWrite, Path: cp, Blob: blob}, wake, fsTimeout(sb))
 	if err != nil {
 		return nil, err

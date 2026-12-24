@@ -9,7 +9,7 @@
     - POST mcp.example.com/mcp
   deny:
     - GET  api.anthropic.com/v1/messages          # only POST to the LLM API
-    - GET  git.example.com/api/v1/repos            # Forgejo REST API is not git smart HTTP
+    - GET  git.example.com/api/v1/repos            # the REST API is not git smart HTTP
     - GET  netbox.example.com/api/dcim/devices/    # not this slug's business
     - GET  evil.example.com/
 

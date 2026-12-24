@@ -64,7 +64,11 @@ func (p *Platform) resourceRoutes(mux *routeMux, path string, get func() version
 	scope := func(w http.ResponseWriter, r *http.Request) (versioned, string, bool) {
 		svc := get()
 		if svc == nil {
-			writeErr(w, http.StatusServiceUnavailable, errors.New(path+" disabled"))
+			msg := path + " disabled"
+			if setting := map[string]string{"gitrepos": "git_sync.enabled", "citrusts": "ci_auth.enabled"}[path]; setting != "" {
+				msg += " (" + setting + ")"
+			}
+			writeErr(w, http.StatusServiceUnavailable, errors.New(msg))
 			return nil, "", false
 		}
 		tenant, ok := p.catalogScope(w, r)

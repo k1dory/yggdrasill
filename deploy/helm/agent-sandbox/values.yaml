@@ -65,6 +65,14 @@ sandboxd:
   # a new tenant never needs a chart change. maxTTL caps a key's lifetime ("0" = may be permanent).
   apiKeys:
     maxTTL: "0"
+  # Integrations beside running agents, off until enabled: settings synced from registered Git
+  # repositories (docs/git-adapters.md) and keys for CI jobs by their OIDC token (docs/ci-auth.md;
+  # maxTTL caps such a key, empty = 1h). enabled: null leaves one on where it is already in use.
+  gitSync:
+    enabled: null
+  ciAuth:
+    enabled: null
+    maxTTL: ""
   # Subscription sign-ins (OAuth device flow, POST /v1/oauth-credentials/{name}/login): rendered
   # as credentials.oauth of sandboxd.yaml. Empty = the built-in providers ("chatgpt") with their
   # defaults. Example: {providers: {chatgpt: {client_id: ...}}, refresh_before: 5m, every: 5s}.
@@ -194,7 +202,7 @@ network:
   # cluster: the gateway runs hostNetwork, so the policy names gateway nodes by address.
   cluster:
     # agents -> gateway: the gateway nodes' addresses (the Service is translated before the
-    # policy sees the packet), e.g. ["192.168.0.172/32", "192.168.0.173/32"]
+    # policy sees the packet), e.g. ["192.0.2.11/32", "192.0.2.12/32"]
     gatewayNodeCIDRs: []
     # gateway -> agents (preview): the source address a gateway node uses towards pods. CNI-specific:
     # flannel — the node's flannel.1 address (first address of its podCIDR, e.g. 10.244.1.0/32);

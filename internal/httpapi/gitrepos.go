@@ -20,12 +20,15 @@ import (
 // controller, status shows the last of each. A tenant acts on its own repositories, the admin
 // on any (?tenant= for a tenant's, none for the shared ones).
 
+// errGitOff: this server does not sync registered repositories (503).
+var errGitOff = errors.New("gitrepos disabled (git_sync.enabled)")
+
 // syncBodyLimit bounds the sync request body (a commit SHA and nothing else).
 const syncBodyLimit = 4096
 
 func (p *Platform) gitScope(w http.ResponseWriter, r *http.Request) (plan.Scope, bool) {
 	if p.GitSync == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("gitrepos disabled"))
+		writeErr(w, http.StatusServiceUnavailable, errGitOff)
 		return plan.Scope{}, false
 	}
 	tenant, ok := p.catalogScope(w, r)
@@ -138,7 +141,7 @@ const hookBodyLimit = 2 << 20
 // repository's status), 200 when it is recorded as ignored.
 func (p *Platform) gitHook(w http.ResponseWriter, r *http.Request) {
 	if p.GitSync == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("gitrepos disabled"))
+		writeErr(w, http.StatusServiceUnavailable, errGitOff)
 		return
 	}
 	tenant := r.PathValue("tenant")

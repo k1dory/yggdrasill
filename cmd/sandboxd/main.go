@@ -423,7 +423,17 @@ func serve(cfgPath string, log *slog.Logger) error {
 	}
 	// The configuration services: ownership guard, quotas, connections, catalogue (one wiring
 	// for sandboxd and the integration tests, see internal/app).
-	services, err := app.Wire(ctx, app.Deps{Store: st, Policies: pols, Secrets: secretProvider, Orch: orch, Log: log, Replica: replicaName(), CITrustMaxTTL: cfg.CIAuth.MaxTTL})
+	gitOn, err := app.OptIn(ctx, st, cfg.GitSync.Enabled, false, model.KindGitRepository)
+	if err != nil {
+		return err
+	}
+	ciOn, err := app.OptIn(ctx, st, cfg.CIAuth.Enabled, cfg.CIAuth.MaxTTL > 0, model.KindCITrust)
+	if err != nil {
+		return err
+	}
+	log.Info("integrations", "git_sync", gitOn, "git_sync_set", cfg.GitSync.Enabled != nil, "ci_auth", ciOn, "ci_auth_set", cfg.CIAuth.Enabled != nil)
+	services, err := app.Wire(ctx, app.Deps{Store: st, Policies: pols, Secrets: secretProvider, Orch: orch, Log: log, Replica: replicaName(), CITrustMaxTTL: cfg.CIAuth.MaxTTL,
+		GitSyncOff: !gitOn, CIAuthOff: !ciOn})
 	if err != nil {
 		return err
 	}
@@ -464,7 +474,9 @@ func serve(cfgPath string, log *slog.Logger) error {
 	services.Install(platform)
 	platform.AuthLimit = cfg.AuthLimit // per-address limit on CI exchanges and failed bearer tokens
 	// CI jobs trade their provider's ID token for a key of the trusting tenant.
-	platform.CIAuth = &ciauth.Service{Trusts: st, Keys: platform.Keys, Uses: st, MaxTTL: cfg.CIAuth.MaxTTL, Log: log.With("log", "ci-auth")}
+	if ciOn {
+		platform.CIAuth = &ciauth.Service{Trusts: st, Keys: platform.Keys, Uses: st, MaxTTL: cfg.CIAuth.MaxTTL, Log: log.With("log", "ci-auth")}
+	}
 	if cfg.OIDC != nil {
 		v, err := oidc.New(*cfg.OIDC)
 		if err != nil {

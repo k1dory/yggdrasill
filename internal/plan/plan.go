@@ -48,6 +48,9 @@ type Deps struct {
 	Now      func() time.Time
 	// CITrustMaxTTL caps what a CITrust may grant (services.Options).
 	CITrustMaxTTL time.Duration
+	// Disabled: kinds this server has switched off, with the setting that switches them on.
+	// Their documents are refused, by the API's routes and in a bundle alike.
+	Disabled map[string]string
 }
 
 // Scope is who plans: a tenant (confined to its own scope and the kinds it may write) or the
@@ -207,6 +210,11 @@ func (d Deps) PlanItems(ctx context.Context, docs []*res.Document, scope Scope) 
 				continue
 			}
 			var err error
+			if setting, off := d.Disabled[e.doc.Kind]; off {
+				e.change.Errors = append(e.change.Errors, fmt.Sprintf("kind %s is not enabled on this server (%s)", e.doc.Kind, setting))
+				delete(ov.pending, e.key)
+				continue
+			}
 			switch e.doc.Kind {
 			case model.KindEnvironment, model.KindAgent:
 				e.item, err = cat.Validate(ctx, e.doc.Kind, e.tenant, e.doc, scope.Admin, scope.Subject)

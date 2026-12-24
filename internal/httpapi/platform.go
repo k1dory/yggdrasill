@@ -187,7 +187,8 @@ func (p *Platform) routes() *routeMux {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		if err := p.Orch.Store.Ping(ctx); err != nil {
-			http.Error(w, "store: "+err.Error(), http.StatusServiceUnavailable)
+			noteInternal(w, err) // logged; the probe is public and does not say where the store is
+			writeErr(w, http.StatusServiceUnavailable, errors.New("the store does not answer"))
 			return
 		}
 		w.Write([]byte("ready\n"))

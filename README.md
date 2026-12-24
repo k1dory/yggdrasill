@@ -355,7 +355,7 @@ A repository of bundles drives all of this through pull requests alone: `sandbox
 -markdown` is the pull request comment, the merge applies with the commit's SHA, a scheduled
 `drift -markdown` pages when the platform moved. Ready-made GitHub Actions and GitLab CI jobs
 (`deploy/git/`) run `sandboxctl` from its own image (`make images`, target `sandboxctl`). Or the
-platform reads the repository itself: a `GitRepository` registered through the API (URL, ref,
+platform reads the repository itself (off until `git_sync.enabled`): a `GitRepository` registered through the API (URL, ref,
 bundle paths, a credential by reference) is checked and synced on request, each bundle applied
 through the same controller under a key of repository, commit and path, so no workflow is
 installed per repository. With a `webhook_secret` the repository's own webhook drives it: a push
@@ -458,7 +458,8 @@ token's expiry and the agent certificates issued inside them cannot outlive the 
 A CI job needs no stored key at all: a tenant registers a **CITrust** (kind `CITrust`: the
 provider's issuer, the audience, the repository and ref the token must name) and the job trades
 the OIDC ID token its provider issues to it for a tenant key that expires in minutes
-(`POST /v1/auth/ci`, `sandboxctl auth ci -github`). See [docs/ci-auth.md](docs/ci-auth.md).
+(`POST /v1/auth/ci`, `sandboxctl auth ci -github`). Off until
+`ci_auth.enabled`. See [docs/ci-auth.md](docs/ci-auth.md).
 
 ### Bring your own key: tenant credentials through the API
 

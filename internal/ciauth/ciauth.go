@@ -35,7 +35,7 @@ var (
 	// issuer's (503: the platform cannot tell whether the token is good).
 	ErrIssuer = errors.New("the issuer's keys are not available")
 	// ErrDisabled: no key service to issue from (503).
-	ErrDisabled = errors.New("CI authentication is disabled")
+	ErrDisabled = errors.New("CI authentication is disabled (ci_auth.enabled)")
 )
 
 // Grant is the outcome of an exchange: the key, its secret, and what matched.

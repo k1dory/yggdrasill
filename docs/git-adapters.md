@@ -127,6 +127,12 @@ change to one file in the acme configuration repository.
 
 ## Registering the repository instead of installing the workflow
 
+This part is off until the server enables it: `git_sync.enabled: true` (chart:
+`sandboxd.gitSync.enabled`). Left out, it stays on where GitRepositories already exist. While it is
+off, `/v1/gitrepos` and the webhook answer 503 and a bundle with a `GitRepository` is refused. The
+workflow adapters above do not need it (a job that signs in with `sandboxctl auth ci` needs
+`ci_auth.enabled`, see [ci-auth.md](ci-auth.md)).
+
 The templates above live in the configuration repository and need Docker, the sandboxctl
 image and a secret there. The platform can also read the repository itself: register it once
 as a `GitRepository` and ask the platform to check and sync it through the same API everything

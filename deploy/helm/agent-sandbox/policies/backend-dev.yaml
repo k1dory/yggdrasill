@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=./schema.json
-# backend-dev: full git flow (push is further limited to agent/* branches by Forgejo branch
+# backend-dev: full git flow (push is further limited to agent/* branches by the Git server's branch
 # protection and the per-agent token), LLM API, MCP read-only.
 slug: backend-dev
 tenants: ["*"]        # any tenant may create backend-dev sandboxes; list tenants to restrict
@@ -7,7 +7,7 @@ allow:
   - host: git.example.com
     paths: ["/*/*/info/refs", "/*/*/git-upload-pack", "/*/*/git-receive-pack"]
     inject:
-      Authorization: "Basic secret:forgejo-basic"
+      Authorization: "Basic secret:git-basic"
   - host: api.anthropic.com
     paths: ["/v1/**"]
     methods: [POST]
