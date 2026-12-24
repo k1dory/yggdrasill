@@ -142,6 +142,20 @@ func (o *Orchestrator) Services(ctx context.Context, sb *model.Sandbox) ([]*mode
 	return all, nil
 }
 
+// PreviewService is the service on the preview's port, nil without one.
+func (o *Orchestrator) PreviewService(ctx context.Context, sb *model.Sandbox) (*model.Service, error) {
+	all, err := o.Services(ctx, sb)
+	if err != nil || sb.Preview == nil {
+		return nil, err
+	}
+	for _, s := range all {
+		if s.Port == sb.Preview.Port {
+			return s, nil
+		}
+	}
+	return nil, nil
+}
+
 // serviceState turns the last report about s into its state now: a report counts only while the pod
 // it came from is the sandbox's.
 func serviceState(sb *model.Sandbox, s *model.Service, outdated bool) {

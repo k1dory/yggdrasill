@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,6 +32,7 @@ type serviceTimes struct {
 	stop     time.Duration // from SIGTERM to SIGKILL
 	listen   time.Duration // for a started command to listen on its port
 	loopback time.Duration // for one that listens on a loopback address only to listen on others too
+	hold     time.Duration // a connection has to stay open for the port to be answered
 	healthy  time.Duration // of running, after which earlier failures no longer count
 	pause    time.Duration // before the first new start, doubled with each failure in a row
 	look     time.Duration // between two looks at the processes and the port
@@ -38,7 +40,7 @@ type serviceTimes struct {
 	noAnswer time.Duration // before asking a control plane without services again
 }
 
-var productionServiceTimes = serviceTimes{stop: 10 * time.Second, listen: 10 * time.Minute, loopback: 10 * time.Second,
+var productionServiceTimes = serviceTimes{stop: 10 * time.Second, listen: 10 * time.Minute, loopback: 10 * time.Second, hold: 2 * time.Second,
 	healthy: 10 * time.Minute, pause: time.Second, look: 500 * time.Millisecond, logEvery: 10 * time.Second, noAnswer: time.Minute}
 
 // serviceKeeper keeps the services of the sandbox running beside the runs. They end with the
@@ -313,6 +315,9 @@ func (s *keptService) watch(ctx context.Context, cmd *exec.Cmd, exited <-chan st
 		}
 		switch listening(s.spec.Port) {
 		case listensEverywhere:
+			if hangsUp(ctx, s.spec.Port, s.times.hold) {
+				break
+			}
 			running = true
 			s.set(model.ServiceRunning, "")
 			tick.Reset(4 * s.times.look)
@@ -326,7 +331,7 @@ func (s *keptService) watch(ctx context.Context, cmd *exec.Cmd, exited <-chan st
 			}
 		}
 		if time.Since(began) > s.times.listen {
-			return failure{final: true, reason: fmt.Sprintf("it did not listen on port %d within %s", s.spec.Port, s.times.listen)}
+			return failure{final: true, reason: fmt.Sprintf("it did not answer on port %d within %s", s.spec.Port, s.times.listen)}
 		}
 	}
 }
@@ -435,6 +440,21 @@ func (s *keptService) copyLog(r io.Reader) {
 		}
 		line, dropped = line[:0], false
 	}
+}
+
+// hangsUp says whether a connection to the port is closed within hold with nothing said. So does the
+// container engine for a published port while nothing in the container listens yet: it is the engine
+// that listens in the pod. A server waits for the request.
+func hangsUp(ctx context.Context, port int, hold time.Duration) bool {
+	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return ctx.Err() != nil // else it listens on other addresses only
+	}
+	defer c.Close()
+	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
+	_ = c.SetReadDeadline(time.Now().Add(hold))
+	_, err = c.Read(make([]byte, 1))
+	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 type listens int
