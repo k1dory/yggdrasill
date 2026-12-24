@@ -146,3 +146,21 @@ func TestPartialTextOnlyForThoseWhoAsk(t *testing.T) {
 		}
 	}
 }
+
+// Turned off by the administrator: the runner is told to stop, the reader sees finished turns only.
+func TestPartialTextTurnedOff(t *testing.T) {
+	p := newRound2Pod(t)
+	p.s.orch.Cfg.NoPartialText = true
+	p.claim(t)
+	next := partialStream(t, p, "?partial=true")
+	next()
+	if code := p.partial(t, "a-1", "message", 0, "Hel"); code != 404 {
+		t.Fatalf("partial: %d", code)
+	}
+	if code, body := p.post(t, "b1", `{"type":"acp.message","message_key":"a-1","text":"Hello"}`); code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if f := next(); f.event != "assistant" {
+		t.Fatalf("%+v", f)
+	}
+}

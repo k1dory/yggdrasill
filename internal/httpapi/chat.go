@@ -182,6 +182,7 @@ func (p *Platform) streamMessages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	q := &query{r: r}
 	after, view, partial := q.int64("after", 0), conversationView(q), q.boolean("partial", false)
+	partial = partial && !p.Orch.Cfg.NoPartialText
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {

@@ -370,6 +370,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 		DefaultQuota: cfg.Quotas.Default, Quotas: cfg.Quotas.Tenants,
 		DefaultAgentVersion: cfg.Agent.Default, Versions: cfg.Agent.Versions, EnvVersion: envVersion,
 		DefaultHarnessInput: cfg.Kube.HarnessInput, EventRetention: cfg.Sandbox.EventRetention,
+		NoPartialText: cfg.Sandbox.PartialText != nil && !*cfg.Sandbox.PartialText,
 	}, log)
 	orch.ListenerPublishes = hasListener
 	if src := orch.StateSource(); src != nil {

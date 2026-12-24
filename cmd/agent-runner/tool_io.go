@@ -46,10 +46,11 @@ func newToolIO(env []string) toolIO {
 	return t
 }
 
-var secretName = regexp.MustCompile(`(?i)(token|secret|passw|credential|auth|(api|access|private|secret)_?key)`)
+// auth is a word of the name: GIT_AUTHOR_NAME is no secret.
+var secretName = regexp.MustCompile(`(?i)(token|secret|passw|credential|authorization|(^|_)(o|basic)?auth(_|$)|(api|access|private|secret)_?key)`)
 
 // secretPlace is the name of a variable that says where a secret is, not what it is.
-var secretPlace = regexp.MustCompile(`(?i)_(file|path|dir|url|method)$`)
+var secretPlace = regexp.MustCompile(`(?i)_(file|path|dir|url|method|sock)$`)
 
 // envSecrets are the values of the variables whose name says they are secret, and the passwords of
 // the URLs in any of them.
