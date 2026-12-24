@@ -64,6 +64,8 @@ type Launch struct {
 	HarnessSessionMeta string `json:"harness_session_meta,omitempty"`
 	// HarnessAskTimeout is how many seconds a request waits for a person (permissions ask; 0: 900).
 	HarnessAskTimeout int `json:"harness_ask_timeout,omitempty"`
+	// HarnessToolIO is what is kept of tool calls' arguments and results: off (default), input, full.
+	HarnessToolIO string `json:"harness_tool_io,omitempty"`
 	// HarnessInstructions is how an "acp" harness gets the instructions: "", file or env:NAME.
 	HarnessInstructions string `json:"harness_instructions,omitempty"`
 	Model               string `json:"model,omitempty"`        // exported as SANDBOX_MODEL and ANTHROPIC_MODEL
@@ -103,7 +105,7 @@ func PlatformEnv(name string) bool {
 	switch name {
 	case "GATEWAY_IP", "GATEWAY_CA_FILE", "REGISTRAR_URL", "API_URL", "CERT_DIR", "HOME",
 		"HARNESS_CMD", "HARNESS_RESUME_CMD", "HARNESS_INPUT", "HARNESS_CHAT_IDLE", "HARNESS_PERMISSIONS", "HARNESS_AUTH_METHOD",
-		"HARNESS_MODE", "HARNESS_MCP", "HARNESS_THOUGHT_LEVEL", "HARNESS_SESSION_META", "HARNESS_INSTRUCTIONS", "HARNESS_ASK_TIMEOUT":
+		"HARNESS_MODE", "HARNESS_MCP", "HARNESS_THOUGHT_LEVEL", "HARNESS_SESSION_META", "HARNESS_INSTRUCTIONS", "HARNESS_ASK_TIMEOUT", "HARNESS_TOOL_IO":
 		return true
 	}
 	return false
@@ -427,6 +429,21 @@ type Message struct {
 	// what a client needs to show the request and answer it, or to list the agent's commands.
 	// On a system turn, the acp.session_reset line: the earlier session could not be continued.
 	Data json.RawMessage `json:"data,omitempty"`
+	// MessageKey is the key under which the text of an assistant turn was streamed while it was
+	// written (MessagePartial): the turn replaces that draft.
+	MessageKey string `json:"message_key,omitempty"`
+}
+
+// MessagePartial is the data of an `event: partial` frame of messages/stream: Text continues the
+// draft MessageKey after its first Offset characters (Unicode code points); Offset 0 starts it anew. Done:
+// nothing is being written any more, and the finished turn, if there is one, came before this.
+type MessagePartial struct {
+	RunID      string `json:"run_id"`
+	MessageKey string `json:"message_key"`
+	Kind       string `json:"kind"` // message | thought
+	Offset     int    `json:"offset"`
+	Text       string `json:"text"`
+	Done       bool   `json:"done,omitempty"`
 }
 
 // Message roles.
@@ -444,6 +461,8 @@ const (
 	RoleResolved = "resolved"
 	// RoleCommands: the slash commands the agent offers now (the whole list each time it changes).
 	RoleCommands = "commands"
+	// RoleToolUpdate: the progress or the result of a tool call (only with tools=full).
+	RoleToolUpdate = "tool_update"
 )
 
 // ConversationEvents are the event types a sandbox's conversation (Message) is derived from.
@@ -692,6 +711,8 @@ const (
 	EventEgressOK  = "egress.allow" // data: Egress JSON
 	EventEgressDen = "egress.deny"
 	EventRollout   = "rollout" // data: Rollout JSON
+	// EventRunPartial is never stored: it tells the replicas that the draft of a run of the sandbox changed.
+	EventRunPartial = "run.partial"
 )
 
 // Instance is one issued agent identity: a certificate bound to one pod incarnation.

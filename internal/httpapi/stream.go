@@ -21,6 +21,8 @@ type sseItem struct {
 	// Cursor, when set, is the frame's SSE id instead of ID: what the client must hand back
 	// to resume (a bounded trace adds its replay boundary).
 	Cursor string
+	// NoID: the frame is not of the log and leaves the client's resume position where it was.
+	NoID bool
 }
 
 // ssePage reads the durable log after a cursor: the frames to send and the cursor to continue
@@ -82,7 +84,11 @@ func streamSSE(w http.ResponseWriter, r *http.Request, open sseOpen, keepalive t
 				if id == "" {
 					id = strconv.FormatInt(it.ID, 10)
 				}
-				if _, err := fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", id, it.Event, b); err != nil {
+				id = "id: " + id + "\n"
+				if it.NoID {
+					id = ""
+				}
+				if _, err := fmt.Fprintf(w, "%sevent: %s\ndata: %s\n\n", id, it.Event, b); err != nil {
 					return errWrite
 				}
 			}

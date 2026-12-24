@@ -68,6 +68,7 @@ type PodConfig struct {
 	HarnessSessionMeta   string // acp: the sessions' _meta (JSON)
 	HarnessInstructions  string // acp: "", file or env:NAME
 	HarnessAskTimeout    int    // acp, permissions ask: seconds a request waits for a person (0: 900)
+	HarnessToolIO        string // what is kept of tool calls: off | input | full
 	// Env is the operator's environment (deployment configuration): trusted, set on every
 	// container of the pod. UserEnv is the sandbox's profile environment: it reaches the agent
 	// container only, and never under a platform name (model.PlatformEnv) or one Env sets.
@@ -136,6 +137,7 @@ func (c PodConfig) effective(sb *model.Sandbox) PodConfig {
 			*dst = v
 		}
 	}
+	e.HarnessToolIO = l.HarnessToolIO
 	// A profile that names its own harness brings all of its harness settings: the deployment's
 	// default (Claude over ACP) must not lend its input mode or ACP mode to, say, `codex exec`.
 	if l.HarnessCommand != "" {
@@ -339,6 +341,7 @@ func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, err
 		{Name: "HARNESS_SESSION_META", Value: c.HarnessSessionMeta},
 		{Name: "HARNESS_INSTRUCTIONS", Value: c.HarnessInstructions},
 		{Name: "HARNESS_ASK_TIMEOUT", Value: strconv.Itoa(c.HarnessAskTimeout)},
+		{Name: "HARNESS_TOOL_IO", Value: c.HarnessToolIO},
 		{Name: "SANDBOX_AGENT_VERSION", Value: c.Image},
 		{Name: "SANDBOX_ENV_VERSION", Value: sb.EnvVersion},
 		{Name: "SANDBOX_AGENT_REF", Value: sb.AgentRef},

@@ -45,6 +45,7 @@ type ACPLine struct {
 	Type       string    `json:"type"`
 	SessionID  string    `json:"session_id,omitempty"`
 	Text       string    `json:"text,omitempty"`
+	MessageKey string    `json:"message_key,omitempty"` // message, thought: the key its drafts were sent under (Draft)
 	ToolCallID string    `json:"tool_call_id,omitempty"`
 	Title      string    `json:"title,omitempty"`
 	Kind       string    `json:"kind,omitempty"`
@@ -76,6 +77,13 @@ type ACPLine struct {
 	Commands []ACPCommand `json:"commands,omitempty"`
 	// Session reset: the session that could not be continued.
 	PreviousSessionID string `json:"previous_session_id,omitempty"`
+	// Tool calls, as far as the profile keeps them (tool_io): the arguments and the result as the
+	// agent reports them, at most MaxToolField each (cut and marked beyond), and the files.
+	Input           json.RawMessage `json:"input,omitempty"`
+	InputTruncated  bool            `json:"input_truncated,omitempty"`
+	Output          json.RawMessage `json:"output,omitempty"`
+	OutputTruncated bool            `json:"output_truncated,omitempty"`
+	Locations       []ACPLocation   `json:"locations,omitempty"`
 	// Undelivered: the messages, as the ids of their events (the ids of the conversation's turns).
 	Messages []int64 `json:"messages,omitempty"`
 }

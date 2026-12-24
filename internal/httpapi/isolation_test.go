@@ -291,12 +291,13 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	cert := map[string]string{identity.HeaderCertDER: base64.StdEncoding.EncodeToString(block.Bytes),
 		"X-Forwarded-Host": "api.anthropic.com", "X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/v1/messages"}
 	agent := map[string]attempt{
-		"GET /agent/runs/next":          {"/agent/runs/next?wait=10ms", nil, 204},
-		"POST /agent/runs/{run}/events": {"/agent/runs/{run}/events", "x\n", 404},
-		"GET /agent/runs/{run}/input":   {"/agent/runs/{run}/input?wait=10ms", nil, 404},
-		"POST /agent/runs/{run}/finish": {"/agent/runs/{run}/finish", `{"exit_code":0}`, 404},
-		"POST /agent/fs/results":        {"/agent/fs/results", `{"request":"r1","ok":true,"blob":"{blob}"}`, 403},
-		"GET /agent/blobs/{name...}":    {"/agent/blobs/{blob}", nil, 404},
+		"GET /agent/runs/next":           {"/agent/runs/next?wait=10ms", nil, 204},
+		"POST /agent/runs/{run}/events":  {"/agent/runs/{run}/events", "x\n", 404},
+		"POST /agent/runs/{run}/partial": {"/agent/runs/{run}/partial", `{"message_key":"a-1","kind":"message","offset":0,"text":"x"}`, 404},
+		"GET /agent/runs/{run}/input":    {"/agent/runs/{run}/input?wait=10ms", nil, 404},
+		"POST /agent/runs/{run}/finish":  {"/agent/runs/{run}/finish", `{"exit_code":0}`, 404},
+		"POST /agent/fs/results":         {"/agent/fs/results", `{"request":"r1","ok":true,"blob":"{blob}"}`, 403},
+		"GET /agent/blobs/{name...}":     {"/agent/blobs/{blob}", nil, 404},
 		// Allowed by the policy, and the only credential the operator holds is alice's.
 		"GET /authz":  {"/authz", nil, 502},
 		"POST /authz": {"/authz", nil, 502},

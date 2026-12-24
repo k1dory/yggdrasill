@@ -131,6 +131,7 @@ harness:
   instructions: file               # optional: file | env:NAME (default: system prompt, else a prefix)
   session_meta:                    # optional: _meta of every session request (agent-specific options)
     claudeCode: {options: {maxTurns: 200, promptSuggestions: false}}
+  tool_io: input                   # optional: off (default) | input | full: keep tool calls' arguments, results
   auth_method: api-key             # optional: the agent's authentication method (ACP authenticate)
 ```
 
@@ -182,6 +183,17 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
 - **Reasoning level.** `thought_level` (`HARNESS_THOUGHT_LEVEL`) is selected like the model,
   through the agent's configuration option of category `thought_level` (codex-acp
   `reasoning_effort`, OpenCode `effort`, Hermes `reasoning_effort`), by value or display name.
+- **Tool calls.** The conversation names the tools the agent used. `tool_io` keeps more: `input` the
+  arguments and the files a call touches, `full` its result as well. A reader gets them with
+  `?tools=full` on `/messages` and `/messages/stream`: a `tool` turn then has the call in `data`,
+  and its updates come as `tool_update` turns with the same `tool_call_id`. Each field is at most
+  16 KiB of JSON; a longer one is a string with its beginning and `input_truncated` or
+  `output_truncated`, and the rest is not kept. Arguments and results may hold secrets: the runner
+  replaces those it knows with `[masked]` (variables named like a token, key or password, passwords
+  in URLs, the pod's own key and token; from 8 characters), not what a tool found elsewhere. With
+  `stream-json` the harness writes its tool calls itself: they are in the raw output whatever the
+  setting, which then decides the masking and what `tools=full` shows. Codex's own `--json`
+  output is not read for this; its ACP adapter is.
 - **Session options.** `session_meta` (`HARNESS_SESSION_META`, at most 16 KiB of JSON) is the
   `_meta` of every session request: claude-agent-acp takes `claudeCode.options` from it
   (`maxTurns`, `maxBudgetUsd` — the turn ends with `budget_exhausted` —, `promptSuggestions`,
@@ -399,11 +411,22 @@ restarts and replicas and needs no second store. Each turn is `{id, run_id, role
 | `user`      | `run.queued` (the task or the message a run was created with), `input` events    |
 | `assistant` | text blocks of Claude Code `assistant` lines; Codex `agent_message` items        |
 | `tool`      | tool calls (`tool_use` blocks): the tool name                                    |
+| `tool_update` | progress and result of a tool call, only with `?tools=full`                    |
 | `system`    | run boundaries: `run done` / `run failed` / `run cancelled`, a rollout resume, a run that carries messages the previous one never took; `acp.session_reset` (in `data`): the earlier session could not be continued and the agent started a new one; `acp.undelivered` (in `data`): messages the agent did not get, or may not have (below) |
 | `log`       | any other harness output line, only with `?raw=true`                             |
 
 `id` is the event the turn came from; `?after=<id>` and the SSE `Last-Event-ID` continue from
 there, and `X-Next-Cursor` on a page is the last event scanned (turns are a subset of events).
+
+With `?partial=true` the stream also carries the text an ACP agent is writing, about four times a
+second: `event: partial` with `{run_id, message_key, kind, offset, text}`, `kind` being `message` or
+`thought`. The client keeps the first `offset` characters (code points, not UTF-16 units) of the draft
+`message_key` and appends `text`; `offset: 0` starts it anew. The `assistant` turn with the same
+`message_key` replaces the draft; a frame that still comes under that key is to be ignored. A thought has no turn: another draft or `done: true` ends it.
+These frames have no `id`, so `Last-Event-ID` stays at the last turn, and a new connection gets the
+draft from its beginning. A draft is not an event: it is one row per run, overwritten
+(`run_partials`), it may be lost, and past 65536 characters the rest comes with the turn. A runner or
+a harness that sends none (`stream-json`, `args`) leaves the stream as it is without the parameter.
 
 An accepted message (202) outlives the run it was sent to. When the pod goes away (a forced sleep, a
 rollout, a lost node), the messages that never reached the runner become the next run. A sandbox left

@@ -113,13 +113,14 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 	// has the wire before the connection delivers anything.
 	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
 	cl := &acpClient{emit: emit, permissions: os.Getenv("HARNESS_PERMISSIONS"), instructionsDelivered: delivered,
-		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), wire: wire, systemPrompt: wire.SystemPrompt,
+		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), tools: newToolIO(env), drafts: newDrafts(), wire: wire, systemPrompt: wire.SystemPrompt,
 		pending: acpx.NewPending(), askTimeout: askTimeout(os.Getenv("HARNESS_ASK_TIMEOUT")),
 		resumePrompt: envValue(env, "SANDBOX_RESUME_PROMPT"), emitRequest: spool.emitKept,
 		abort: func() {
 			_ = signalGroup(cmd, syscall.SIGKILL)
 			_ = stdin.Close()
 		}}
+	go cl.drafts.send(runCtx, c, run.ID)
 	conn := wire.Connect(cl)
 	exit := driveACP(runCtx, conn, cl, run, emit, chat, func(inputs inputSink) {
 		go forwardInput(runCtx, c, run.ID, inputs, cancel, chat)
@@ -903,6 +904,10 @@ type acpClient struct {
 	// usageDir keeps the last cumulative usage of the sessions of an agent that reports one
 	// (acpUsage); "" keeps it in memory only.
 	usageDir string
+	// tools is what is written of tool calls' arguments and results; used with mu held.
+	tools toolIO
+	// drafts sends the text being written; nil: it is not sent.
+	drafts *drafts
 
 	mu        sync.Mutex
 	msg       strings.Builder             // the agent message being streamed in chunks
@@ -945,12 +950,13 @@ func (a *acpClient) flush() {
 }
 
 func (a *acpClient) flushLocked() {
+	key := a.drafts.end() // one of the two at most is being written
 	if strings.TrimSpace(a.thought.String()) != "" {
-		a.emit(harness.ACPLine{Type: harness.ACPThought, Text: a.thought.String()}.String())
+		a.emit(harness.ACPLine{Type: harness.ACPThought, MessageKey: key, Text: a.thought.String()}.String())
 	}
 	a.thought.Reset()
 	if strings.TrimSpace(a.msg.String()) != "" {
-		a.emit(harness.ACPLine{Type: harness.ACPMessage, Text: a.msg.String()}.String())
+		a.emit(harness.ACPLine{Type: harness.ACPMessage, MessageKey: key, Text: a.msg.String()}.String())
 	}
 	a.msg.Reset()
 }
@@ -1060,6 +1066,7 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		}
 		if t := u.AgentMessageChunk.Content.Text; t != nil {
 			a.msg.WriteString(t.Text)
+			a.drafts.add(harness.DraftMessage, t.Text)
 		}
 	case u.AgentThoughtChunk != nil:
 		if a.msg.Len() > 0 {
@@ -1067,6 +1074,7 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		}
 		if t := u.AgentThoughtChunk.Content.Text; t != nil {
 			a.thought.WriteString(t.Text)
+			a.drafts.add(harness.DraftThought, t.Text)
 		}
 	case u.Plan != nil:
 		a.flushLocked()
@@ -1086,6 +1094,8 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		l := harness.ACPLine{Type: harness.ACPToolCall, ToolCallID: string(tc.ToolCallId), Title: tc.Title,
 			Kind: string(tc.Kind), Status: string(tc.Status)}
 		a.withDiffsLocked(&l, acpDiffs(tc.Content))
+		a.tools.saw(l.ToolCallID, tc.RawInput, tc.RawOutput, tc.Content, tc.Locations)
+		a.tools.put(&l)
 		a.emit(l.String())
 	case u.ToolCallUpdate != nil:
 		tu := u.ToolCallUpdate
@@ -1097,7 +1107,9 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		if tu.Title != nil {
 			l.Title = *tu.Title
 		}
+		a.tools.saw(l.ToolCallID, tu.RawInput, tu.RawOutput, tu.Content, tu.Locations)
 		if l.Status != "" || len(l.Diffs) > 0 {
+			a.tools.put(&l)
 			a.flushLocked()
 			a.emit(l.String())
 		}

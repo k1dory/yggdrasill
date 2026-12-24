@@ -1570,6 +1570,9 @@ func logObserved(log *slog.Logger, observe func(r *http.Request, code int, took 
 		case sw.code >= 500: // a 5xx with no inner error from the handler (503 not ready, 502 upstream)
 			log.ErrorContext(r.Context(), "http", append(attrs, "component", "http", "kind", "status_5xx")...)
 			return
+		case sw.code < 400 && strings.HasPrefix(r.URL.Path, "/agent/runs/") && strings.HasSuffix(r.URL.Path, "/partial"):
+			log.DebugContext(r.Context(), "http", attrs...) // several a second while an agent writes
+			return
 		}
 		log.InfoContext(r.Context(), "http", attrs...)
 	})

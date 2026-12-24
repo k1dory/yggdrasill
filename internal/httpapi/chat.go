@@ -142,17 +142,30 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, MessageResponse{Run: run, Delivery: delivery, Files: uploaded})
 }
 
+// conversationView reads what a reader of the conversation asks for: ?raw and ?tools=full.
+func conversationView(q *query) orchestrator.View {
+	v := orchestrator.View{Raw: q.boolean("raw", false)}
+	switch q.str("tools") {
+	case "":
+	case "full":
+		v.Tools = true
+	default:
+		q.fail("tools", errors.New("must be full"))
+	}
+	return v
+}
+
 func (p *Platform) listMessages(w http.ResponseWriter, r *http.Request) {
 	if _, ok := p.sandbox(w, r); !ok {
 		return
 	}
 	q := &query{r: r}
-	after, limit, raw := q.int64("after", 0), q.limit(500, 5000), q.boolean("raw", false)
+	after, limit, view := q.int64("after", 0), q.limit(500, 5000), conversationView(q)
 	if q.err != nil {
 		writeErr(w, http.StatusBadRequest, q.err)
 		return
 	}
-	msgs, next, err := p.Orch.Messages(r.Context(), r.PathValue("id"), after, limit, raw)
+	msgs, next, err := p.Orch.Conversation(r.Context(), r.PathValue("id"), after, limit, view)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -168,7 +181,7 @@ func (p *Platform) streamMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	q := &query{r: r}
-	after, raw := q.int64("after", 0), q.boolean("raw", false)
+	after, view, partial := q.int64("after", 0), conversationView(q), q.boolean("partial", false)
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -181,11 +194,30 @@ func (p *Platform) streamMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, q.err)
 		return
 	}
-	streamSSE(w, r, hubWake(p.Hub, id, model.EventRunQueued, model.EventInput, model.EventRunOutput, model.EventRunDone), 15*time.Second, after, func(ctx context.Context, after int64) ([]sseItem, int64, error) {
-		msgs, next, err := p.Orch.Messages(ctx, id, after, ssePageSize, raw)
+	types := []string{model.EventRunQueued, model.EventInput, model.EventRunOutput, model.EventRunDone}
+	if partial {
+		types = append(types, model.EventRunPartial)
+	}
+	var shown draftShown
+	streamSSE(w, r, hubWake(p.Hub, id, types...), 15*time.Second, after, func(ctx context.Context, after int64) ([]sseItem, int64, error) {
+		// The draft is read before the log and sent after it: one that is over by now has its
+		// finished message in what is read next.
+		var draft *store.RunPartial
+		if partial {
+			var err error
+			if draft, err = p.Orch.Store.RunPartialOf(ctx, id); err != nil {
+				return nil, after, err
+			}
+		}
+		msgs, next, err := p.Orch.Conversation(ctx, id, after, ssePageSize, view)
 		items := make([]sseItem, 0, len(msgs))
 		for _, m := range msgs {
 			items = append(items, sseItem{ID: m.ID, Event: m.Role, Data: m})
+		}
+		if partial && err == nil && next <= after { // the log is read to its end
+			for _, f := range shown.frames(draft) {
+				items = append(items, sseItem{Event: "partial", Data: f, NoID: true})
+			}
 		}
 		return items, next, err
 	})

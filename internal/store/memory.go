@@ -39,6 +39,7 @@ type Memory struct {
 	nextEvent int64
 	pruned    map[prunedKey]prunedMark // Postgres: events_pruned
 	batches   map[string]memBatch      // run|batch id → progress (Postgres: run_output_batches)
+	partials  map[string]RunPartial    // run id → its draft (Postgres: run_partials)
 	// idemNow is the clock of Idempotency-Key reservations (time.Now; tests move it to age one).
 	idemNow func() time.Time
 }
@@ -1965,6 +1966,7 @@ func (m *Memory) AppendRunOutput(_ context.Context, b *OutputBatch) (*OutputResu
 		undo.rollback()
 		return nil, err
 	}
+	m.finishPartialsLocked(b.SandboxID, b.RunID, batchMessages(rest))
 	res.Accepted = len(rest)
 	return res, nil
 }

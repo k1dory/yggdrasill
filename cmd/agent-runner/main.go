@@ -861,11 +861,12 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	}()
 
 	taken := c.inputLog(run.ID)
+	tools := newToolIO(env) // the harness writes its tool calls itself: its lines are masked
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		streamOutput(ctx, c, run.ID, stdout, func(l string) { chat.sawLine(l); taken.sawLine(l) })
+		streamOutputAs(ctx, c, run.ID, stdout, func(l string) { chat.sawLine(l); taken.sawLine(l) }, tools.text)
 	}()
 	go func() { defer wg.Done(); forwardInput(runCtx, c, run.ID, stdinSink{stdin, chat.mode}, cancel, chat) }()
 	w.stop() // forwardInput reads the input from its start: a cancel since is its
@@ -1002,8 +1003,13 @@ func readLines(r io.Reader, max int, out chan<- string) {
 // output. Reading never waits on the control plane (outputSpool). ctx is the process's signal
 // context.
 func streamOutput(ctx context.Context, c *client, runID string, r io.Reader, onLine func(string)) {
+	streamOutputAs(ctx, c, runID, r, onLine, nil)
+}
+
+// streamOutputAs is streamOutput with every line written as as makes it (outputSpool.readAs).
+func streamOutputAs(ctx context.Context, c *client, runID string, r io.Reader, onLine func(string), as func(string) string) {
 	spool := newOutputSpool(ctx, c, runID)
-	spool.read(r, onLine)
+	spool.readAs(r, onLine, as)
 	spool.close(outputDrainBudget)
 }
 
