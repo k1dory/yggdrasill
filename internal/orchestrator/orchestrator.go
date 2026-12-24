@@ -110,6 +110,9 @@ type Config struct {
 	// to stopping, and how long the reconciler lets a sandbox sit in stopping with its pod alive
 	// before it takes the stop over (the replica that began it died). 0 → 2m.
 	StopTimeout time.Duration
+	// EventRetention: events older than this are deleted by the reconciler (store.EventPruner says
+	// what is kept whatever its age). 0: never.
+	EventRetention time.Duration
 }
 
 // SlugQuota: the static configuration has no per-slug limits.
@@ -162,6 +165,7 @@ type Orchestrator struct {
 	meta     map[string]sbMeta    // sandbox id → tenant/slug, for stamping events
 	stopping map[string]bool      // sandboxes this replica is taking down right now
 	stopSeen map[string]time.Time // when the reconciler first saw a sandbox stopping with its pod alive
+	prune    pruneState           // the reconciler's walk over old events (event_retention.go)
 	leading  atomic.Bool
 	started  atomic.Bool
 }
@@ -1060,8 +1064,17 @@ func (o *Orchestrator) wakeForRun(ctx context.Context, sandboxID, runID string) 
 }
 
 // Input forwards a user message to the agent. The run must exist in this sandbox and still be
-// queued or running; otherwise the client would get a false "delivered".
+// queued or running; otherwise the client would get a false "delivered". Recorded under the lock
+// finishRunAttempt settles the run under: the message is either refused (the run is finished) or
+// seen by the finish, which hands it to the next run when this one never took it.
 func (o *Orchestrator) Input(ctx context.Context, sandboxID, runID, text string) error {
+	return o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
+		return o.input(ctx, sandboxID, runID, text)
+	})
+}
+
+// input is Input under conversationLock.
+func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: text is required", ErrBadRequest)
 	}
@@ -1236,11 +1249,42 @@ func (o *Orchestrator) FinishRun(ctx context.Context, sandboxID, runID string, e
 	return o.FinishRunAttempt(ctx, sandboxID, runID, 0, exitCode, usage)
 }
 
-// FinishRunAttempt records the result of a run. usage, if given, is the harness's own total and
+// RunResult is what a runner reports at the end of a run.
+type RunResult struct {
+	Attempt  int // > 0: refuse an attempt the run has been handed out past
+	ExitCode int
+	Usage    *model.Usage
+	// LastInput is the id of the last input event the harness took (0: none); nil: the runner does
+	// not say (an older release), and what the harness missed is not known.
+	LastInput *int64
+}
+
+// FinishRunAttempt is FinishRunResult for a runner that does not say what input its harness took.
+func (o *Orchestrator) FinishRunAttempt(ctx context.Context, sandboxID, runID string, attempt, exitCode int, usage *model.Usage) error {
+	return o.FinishRunResult(ctx, sandboxID, runID, RunResult{Attempt: attempt, ExitCode: exitCode, Usage: usage})
+}
+
+// finishRunResult records the result of a run. Messages accepted for the run that its harness
+// never took (sent after the conversation closed, before this call) become the next run, queued
+// in the same write; conversationLock keeps a message from being accepted in between.
+func (o *Orchestrator) finishRunResult(ctx context.Context, sandboxID, runID string, res RunResult) error {
+	if res.LastInput == nil {
+		return o.finishRunAttempt(ctx, sandboxID, runID, res.Attempt, res.ExitCode, res.Usage, nil)
+	}
+	return o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
+		next, err := o.undelivered(ctx, sandboxID, runID, *res.LastInput)
+		if err != nil {
+			return err
+		}
+		return o.finishRunAttempt(ctx, sandboxID, runID, res.Attempt, res.ExitCode, res.Usage, next)
+	})
+}
+
+// finishRunAttempt settles the run. usage, if given, is the harness's own total and
 // overrides whatever was parsed from the output stream. The result and run.finished are one
 // write. attempt > 0 refuses (store.ErrStaleAttempt) an attempt the run has been handed out
-// past. A rollout deferred until the run ended is applied right after.
-func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID string, attempt, exitCode int, usage *model.Usage) error {
+// past. next, if given, is queued with it. A rollout deferred until the run ended is applied right after.
+func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID string, attempt, exitCode int, usage *model.Usage, next *model.Run) error {
 	r, err := o.Store.GetRun(ctx, runID)
 	if err != nil {
 		return err
@@ -1255,9 +1299,12 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 	if exitCode != 0 {
 		to = model.RunFailed
 	}
-	done := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventRunDone, Data: string(to)}
+	evs := []*model.Event{{SandboxID: sandboxID, RunID: runID, Type: model.EventRunDone, Data: string(to)}}
+	if next != nil {
+		evs = append(evs, &model.Event{SandboxID: sandboxID, RunID: next.ID, Type: model.EventRunQueued, Data: next.ResumeOf})
+	}
 	r, err = o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: runID, From: []model.RunStatus{model.RunQueued, model.RunRunning},
-		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: []*model.Event{done}})
+		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: evs, Next: next})
 	if errors.Is(err, store.ErrStaleAttempt) {
 		return err
 	}
@@ -1274,7 +1321,10 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 	if err != nil {
 		return err
 	}
-	o.publish([]*model.Event{done})
+	if next != nil {
+		o.Touch(ctx, sandboxID)
+	}
+	o.publish(evs)
 	// A deferred rollout is applied by the reconciler; the leader does it right away rather than
 	// on its next tick, the others leave it to the leader.
 	if o.Leading() {
@@ -1804,6 +1854,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		return
 	}
 	o.purgeFSBlobs(ctx)
+	o.pruneEvents(ctx)
 	now := time.Now()
 	for _, sb := range sbs {
 		if sb.Status != model.StatusStopping {

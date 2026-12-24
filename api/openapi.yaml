@@ -423,7 +423,10 @@ paths:
         the message joins the task of a run still queued (`input`), or is queued as the next run
         that continues the session once the running one finishes (`resumed`). Otherwise a new run continues the
         latest harness session with the message as its prompt (`resumed`), or starts a fresh
-        conversation when there is none (`new`). JSON `{text, attachments}` names workspace files
+        conversation when there is none (`new`). After `messages/close` the message is a new run at
+        once. A message accepted as `input` that the harness never took, because the conversation
+        closed by itself at that moment, becomes the next run (`resume_of` the run named here): follow
+        the conversation, not only the run. JSON `{text, attachments}` names workspace files
         already uploaded; multipart/form-data with a `text` field and `file` parts uploads each file
         to `uploads/<name>` first. Attached paths are listed after the text so the agent knows where
         to look. Supports `Idempotency-Key`.
@@ -660,6 +663,12 @@ paths:
         log cannot be read the stream ends with an `event: error` frame (an `Error` body): reconnect with `Last-Event-ID`.
         With `stream=false` the same filter returns a JSON array (up to `limit`, default 1000) and closes;
         a full page carries `X-Next-Cursor` (the last event id) for the next `after`.
+
+        With an event retention set on the deployment (`sandbox.event_retention`, off by default) old
+        events are deleted. A cursor from before the deletion is a 410 (`cursor_expired`), as events
+        after it are gone; the error names the cursor to go on from. A read from the beginning starts
+        after what was deleted, named in `X-Events-Deleted-Through`. The conversation of an existing
+        sandbox is never deleted: read it with `GET /v1/sandboxes/{id}/messages`.
       parameters:
         - { name: after, in: query, schema: { type: integer, format: int64, default: 0 } }
         - { name: run, in: query, schema: { type: string } }
@@ -682,6 +691,7 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
         default: { $ref: "#/components/responses/Error" }
+        "410": { description: "cursor_expired: events after the cursor were deleted by the event retention", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/sandboxes/{id}/preview:
     parameters: [{ $ref: "#/components/parameters/id" }]
     put:
@@ -2081,6 +2091,8 @@ paths:
         back as sent, so a resume keeps the boundary of the stream it continues. Such a stream
         opens with an `event: checkpoint` frame that has an id (`<cursor>:<boundary>`) and no
         data: it is no event, only the cursor to resume with when no event has arrived yet.
+        With an event retention set, a cursor older than the matching events deleted is a 410, as on
+        `/v1/sandboxes/{id}/events`.
       parameters:
         - { name: tenant, in: query, schema: { type: string } }
         - { name: slug, in: query, schema: { type: string } }
@@ -2109,6 +2121,7 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
         default: { $ref: "#/components/responses/Error" }
+        "410": { description: "cursor_expired: events after the cursor were deleted by the event retention", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /healthz:
     get:
       security: []
@@ -2209,8 +2222,12 @@ paths:
         Returns `input` and `run.cancel` events with id > `after`, filtered in the store, so a
         run producing a lot of output cannot push them out of reach. Keep `after` at the id of the
         last event you received. A run that is `cancelled` always has its `run.cancel` here.
+        With `queued` the poll also returns, with `X-Run-Queued: 1` while another run of the sandbox
+        is queued, as soon as that differs from what `queued` says: a runner whose conversation only
+        waits for the person then ends it.
       parameters:
         - { name: after, in: query, schema: { type: integer, format: int64 } }
+        - { name: queued, in: query, schema: { type: integer, enum: [0, 1] }, description: "Whether the runner knows of a queued run. Absent: it is not told." }
         - { $ref: "#/components/parameters/RunAttempt" }
         - { name: wait, in: query, schema: { type: string, default: 30s } }
       responses:
@@ -2238,8 +2255,12 @@ paths:
         cancelled meanwhile the status stays `cancelled`, but a non-zero `usage` total given here is
         still recorded. On a run already `done` or `failed` (a retry after a lost response) nothing
         changes. Each of these answers 204. The new status and `run.finished` are one write.
+
+        With `X-Run-Last-Input`, the `input` events of the run after that id, which its harness never
+        took, become the next run (`mode: message`, `resume_of` this run) in the same write.
       parameters:
         - { $ref: "#/components/parameters/RunAttempt" }
+        - { name: X-Run-Last-Input, in: header, schema: { type: integer, format: int64, minimum: 0 }, description: "The id of the last `input` event the harness took, 0 for none. Absent (a runner of an older release): what it took is not known and nothing is queued." }
       requestBody:
         content:
           application/json:
@@ -2543,7 +2564,7 @@ components:
         error: { type: string, description: Human-readable message }
         code:
           type: string
-          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, preview_host_taken]
+          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken]
         request_id: { type: string }
         sync: { $ref: "#/components/schemas/GitSync", description: "Git check or sync errors: the record" }
         plan: { type: object, description: "invalid_plan of an apply: the plan with the problems per document" }
@@ -3110,7 +3131,7 @@ components:
         role: { type: string, enum: [user, assistant, tool, system, request, resolved, commands, log], description: "request: the agent asks the person something (answer: POST /requests/{request_id}); resolved: how a request was answered; commands: the slash commands the agent offers now" }
         text: { type: string }
         at: { type: string, format: date-time }
-        data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}), docs/chat-and-files.md" }
+        data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued; docs/chat-and-files.md" }
     FSRequest:
       type: object
       description: A file operation asked of the pod (the data of an fs.request event)

@@ -99,9 +99,14 @@ func streamSSE(w http.ResponseWriter, r *http.Request, open sseOpen, keepalive t
 		if errors.Is(err, errWrite) || ctx.Err() != nil {
 			return
 		}
-		noteInternal(w, err)
-		b, _ := json.Marshal(ErrorBody{Code: codeFor(http.StatusInternalServerError), RequestID: w.Header().Get("X-Request-Id"),
-			Error: "reading the event log failed; reconnect with Last-Event-ID to resume"})
+		body := ErrorBody{Code: codeFor(http.StatusInternalServerError), RequestID: w.Header().Get("X-Request-Id"),
+			Error: "reading the event log failed; reconnect with Last-Event-ID to resume"}
+		if errors.Is(err, errCursorExpired) {
+			body.Code, body.Error = CodeCursorExpired, err.Error()
+		} else {
+			noteInternal(w, err)
+		}
+		b, _ := json.Marshal(body)
 		fmt.Fprintf(w, "event: error\ndata: %s\n\n", b)
 		fl.Flush()
 	}

@@ -156,6 +156,7 @@ data:
       default_idle_timeout: {{ .Values.sandboxd.sandbox.defaultIdleTimeout }}
       ready_timeout: {{ .Values.sandboxd.sandbox.readyTimeout }}
       idle_check_every: {{ .Values.sandboxd.sandbox.idleCheckEvery }}
+      event_retention: {{ .Values.sandboxd.sandbox.eventRetention }}
     preview:
       domain: {{ .Values.sandboxd.preview.domain }}
       auth_url: {{ .Values.sandboxd.preview.authUrl | quote }}

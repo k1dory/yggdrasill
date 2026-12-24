@@ -36,7 +36,7 @@ func (o *Orchestrator) Say(ctx context.Context, sandboxID, text string) (run *mo
 	// progress" and start two conversations. Waking the sandbox needs the tenant lock, so it
 	// happens after this one is released: locks are a bounded resource shared by every caller.
 	wake := false
-	err = o.Store.WithTenantLock(ctx, "sandbox:"+sandboxID, func(ctx context.Context) error {
+	err = o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
 		// Under an Idempotency-Key, an earlier attempt's delivery is checked under this lock, so
 		// a slow attempt that resumes after another delivered never delivers the text again.
 		var said bool
@@ -108,7 +108,23 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.
 		return r, DeliveredResumed, wake, nil
 	}
 	if active != nil {
-		if err := o.Input(ctx, sandboxID, active.ID, text); err != nil {
+		// Once the conversation was told to close, its runner takes no more messages: this one goes
+		// to the next run, which the caller is told about.
+		closing, err := o.closing(ctx, active)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if closing && newest.ID == active.ID {
+			r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: active.ID, Session: active.Session, Mode: model.RunMessage})
+			if err != nil {
+				return nil, "", false, err
+			}
+			return r, DeliveredResumed, wake, nil
+		}
+		if closing {
+			active = newest
+		}
+		if err := o.input(ctx, sandboxID, active.ID, text); err != nil {
 			return nil, "", false, err
 		}
 		return active, DeliveredInput, false, nil
@@ -197,8 +213,17 @@ var requestIDRe = regexp.MustCompile(`^req_[0-9a-f]{16}$`)
 const maxReplyBytes = 64 << 10
 
 // CloseRun asks the runner to close the harness's input: an open conversation ends, the run
-// finishes when the harness exits. A queued run is cancelled instead (nothing to close).
-func (o *Orchestrator) CloseRun(ctx context.Context, sandboxID, runID string) (*model.Run, error) {
+// finishes when the harness exits. A queued run is cancelled instead (nothing to close). Under
+// conversationLock: a message is recorded either before the close or knowing of it (say).
+func (o *Orchestrator) CloseRun(ctx context.Context, sandboxID, runID string) (r *model.Run, err error) {
+	err = o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
+		r, err = o.closeRun(ctx, sandboxID, runID)
+		return err
+	})
+	return r, err
+}
+
+func (o *Orchestrator) closeRun(ctx context.Context, sandboxID, runID string) (*model.Run, error) {
 	r, err := o.Store.GetRun(ctx, runID)
 	if err != nil || r.SandboxID != sandboxID {
 		return nil, store.ErrNotFound
@@ -220,7 +245,7 @@ func (o *Orchestrator) Messages(ctx context.Context, sandboxID string, after int
 		limit = 500
 	}
 	evs, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: sandboxID, AfterID: after, Limit: limit,
-		Types: []string{model.EventRunQueued, model.EventInput, model.EventRunOutput, model.EventRunDone}})
+		Types: model.ConversationEvents})
 	if err != nil {
 		return nil, after, err
 	}
@@ -259,6 +284,11 @@ func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[stri
 			m.Role, m.Text = model.RoleSystem, "resumed after a rollout (continues run "+r.ResumeOf+")"
 			return m, true
 		}
+		if r.ResumeOf != "" && r.ID == undeliveredID(r.ResumeOf) {
+			// Its messages are in the conversation already, as the input events they came in as.
+			m.Role, m.Text = model.RoleSystem, "the conversation closed before the agent took the last message; it continues in this run (after run "+r.ResumeOf+")"
+			return m, true
+		}
 		m.Role, m.Text = model.RoleUser, r.Task
 		return m, true
 	case model.EventInput:
@@ -274,7 +304,7 @@ func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[stri
 		}
 		m.Role, m.Text = role, text
 		switch role {
-		case model.RoleRequest, model.RoleResolved, model.RoleCommands:
+		case model.RoleRequest, model.RoleResolved, model.RoleCommands, model.RoleSystem:
 			m.Data = json.RawMessage(e.Data)
 		}
 		return m, true

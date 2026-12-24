@@ -43,6 +43,9 @@ type client struct {
 	attempts sync.Map
 	// traces: run id → the run's span (trace.go), sent as traceparent with every call about it.
 	traces sync.Map
+	// inputs: run id → *inputLog, what its harness took of its input (input_log.go), sent as
+	// X-Run-Last-Input with the run's result.
+	inputs sync.Map
 }
 
 // stampRun adds X-Run-Attempt and the run's traceparent to a call about a run this runner
@@ -52,12 +55,15 @@ func (c *client) stampRun(req *http.Request) {
 	if !ok {
 		return
 	}
-	id, _, _ := strings.Cut(rest, "/")
+	id, action, _ := strings.Cut(rest, "/")
 	if n, ok := c.attempts.Load(id); ok {
 		req.Header.Set("X-Run-Attempt", fmt.Sprint(n))
 	}
 	if sc, ok := c.traces.Load(id); ok {
 		injectTrace(req, sc.(trace.SpanContext))
+	}
+	if l, ok := c.inputs.Load(id); ok && action == "finish" {
+		req.Header.Set("X-Run-Last-Input", fmt.Sprint(l.(*inputLog).last()))
 	}
 }
 
@@ -75,9 +81,15 @@ func newClient() (*client, error) {
 }
 
 func (c *client) do(ctx context.Context, method, path string, body []byte, out any) (int, error) {
+	_, code, err := c.doHeader(ctx, method, path, body, out)
+	return code, err
+}
+
+// doHeader is do with the response's headers.
+func (c *client) doHeader(ctx context.Context, method, path string, body []byte, out any) (http.Header, int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -85,17 +97,17 @@ func (c *client) do(ctx context.Context, method, path string, body []byte, out a
 	c.stampRun(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))
+		return resp.Header, resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))
 	}
 	if out != nil && len(data) > 0 {
-		return resp.StatusCode, json.Unmarshal(data, out)
+		return resp.Header, resp.StatusCode, json.Unmarshal(data, out)
 	}
-	return resp.StatusCode, nil
+	return resp.Header, resp.StatusCode, nil
 }
 
 func main() {
@@ -146,6 +158,7 @@ func serveRuns(ctx context.Context, c *client) {
 			c.attempts.Store(run.ID, run.Attempt)
 		}
 		c.traces.Store(run.ID, newRunTrace())
+		c.inputs.Store(run.ID, &inputLog{})
 		exit := execute(ctx, c, &run)
 		// A result that was not acknowledged within the budget stays pending: the run is still
 		// `running` on the control plane, and while the pod is healthy nothing else settles it. No
@@ -158,6 +171,7 @@ func serveRuns(ctx context.Context, c *client) {
 		}
 		c.attempts.Delete(run.ID)
 		c.traces.Delete(run.ID)
+		c.inputs.Delete(run.ID)
 	}
 }
 
@@ -757,6 +771,7 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 			fmt.Printf("agent-runner: run %s resumes %s (session %s)\n", run.ID, run.ResumeOf, run.Session)
 		case run.Session != "":
 			fmt.Printf("agent-runner: run %s resumes %s but HARNESS_RESUME_CMD is not set: running the task again\n", run.ID, run.ResumeOf)
+			c.postWhile(ctx, w.ctx, run.ID, []string{harness.SessionReset(run.Session, "").String()})
 		default:
 			fmt.Printf("agent-runner: run %s resumes %s but no session id was captured: running the task again\n", run.ID, run.ResumeOf)
 		}
@@ -1106,10 +1121,13 @@ func (s *chatState) streams() bool {
 // forwardInput delivers the user's messages to the harness: input events as lines (or
 // stream-json user messages, or ACP prompts), run.cancel as a kill, run.close as end of input.
 // In a streaming mode the conversation is also closed after the idle period following a
-// completed turn.
+// completed turn, or right after the turn when another run is queued behind this one. What the
+// harness took is kept in the run's inputLog.
 func forwardInput(ctx context.Context, c *client, runID string, w inputSink, cancelRun context.CancelFunc, chat *chatState) {
 	defer w.Close()
 	var after int64
+	taken := c.inputLog(runID)
+	queued := false // another run waits for this one to end
 	// Once the conversation is closed (run.close, the idle period) the input is closed, and what
 	// waits on a person is given up (promptQueue.Close); polling goes on for a cancel until the
 	// run ends (ctx), so a harness still finishing its turn can always be stopped.
@@ -1125,15 +1143,29 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 		wait := 30 * time.Second
 		if chat.streams() && !closed {
 			if idle, waiting := chat.idleFor(); waiting {
+				if queued {
+					closeInput("another run is queued, closing the conversation after its turn")
+					continue
+				}
 				if idle >= chat.idle {
 					closeInput(fmt.Sprintf("no message for %s after the last turn, closing the conversation", chat.idle))
 					continue
 				}
 				wait = min(wait, chat.idle-idle)
+			} else if queued {
+				wait = queuedPoll // look again soon after the turn ends
 			}
 		}
+		path := fmt.Sprintf("/agent/runs/%s/input?after=%d&wait=%s", runID, after, wait.Round(time.Second))
+		if chat.streams() && !closed {
+			known := 0
+			if queued {
+				known = 1
+			}
+			path += fmt.Sprintf("&queued=%d", known) // answered at once when this changes
+		}
 		var evs []model.Event
-		code, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/agent/runs/%s/input?after=%d&wait=%s", runID, after, wait.Round(time.Second)), nil, &evs)
+		header, code, err := c.doHeader(ctx, http.MethodGet, path, nil, &evs)
 		if code == http.StatusConflict {
 			// Another attempt holds the run now (409 X-Run-Attempt): this one must not go on.
 			fmt.Println("agent-runner: the run was handed out again: this attempt stops")
@@ -1146,6 +1178,7 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 			}
 			continue
 		}
+		queued = header.Get("X-Run-Queued") == "1"
 		for _, e := range evs {
 			after = e.ID
 			switch e.Type {
@@ -1158,7 +1191,7 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 				continue
 			}
 			if closed {
-				continue // after the close: only a cancel matters
+				continue // after the close: only a cancel matters; a message is the next run's (inputLog)
 			}
 			if e.Type == model.EventReply {
 				// A person's answer to a request of the agent: to the conversation that holds it.
@@ -1174,7 +1207,7 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 				fmt.Println("agent-runner: input event ignored: a text-mode harness reads only its task")
 				continue
 			}
-			if err := w.Send(e.Data); err != nil {
+			if err := taken.send(w, e.ID, e.Data); err != nil {
 				closeInput("input closed")
 				continue
 			}

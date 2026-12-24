@@ -28,6 +28,9 @@ const (
 	ACPNotice      = "acp.notice"       // severity, title, text: a notice for the user (a limit, an error it recovered from)
 	ACPCompaction  = "acp.compaction"   // compaction_id, status, error, text (its summary): the agent compacted its context
 	ACPSessionInfo = "acp.session_info" // title: the session's title as the agent names it
+	// previous_session_id, session_id, text: the session the run was to continue could not be
+	// continued; the agent goes on without what was said in it. Written for every kind of harness.
+	ACPSessionReset = "acp.session_reset"
 	// What the agent asks a person, and the agent's commands.
 	ACPRequest  = "acp.request"          // request: what the agent asks (a permission, a form, a link) and waits for
 	ACPResolved = "acp.request_resolved" // request_id, outcome, by: how a request was answered
@@ -68,6 +71,8 @@ type ACPLine struct {
 	By        string `json:"by,omitempty"`
 	// Commands: name, description and the hint for its input.
 	Commands []ACPCommand `json:"commands,omitempty"`
+	// Session reset: the session that could not be continued.
+	PreviousSessionID string `json:"previous_session_id,omitempty"`
 }
 
 // ACPCommand is one slash command an agent offers.
@@ -97,6 +102,13 @@ type ACPDiff struct {
 	OldSize   int     `json:"old_size,omitempty"`
 	NewSize   int     `json:"new_size,omitempty"`
 	Truncated bool    `json:"truncated,omitempty"`
+}
+
+// SessionReset is the line that tells a person the agent lost the earlier conversation: previous
+// could not be continued, session ("" when not known yet) takes its place.
+func SessionReset(previous, session string) ACPLine {
+	return ACPLine{Type: ACPSessionReset, PreviousSessionID: previous, SessionID: session,
+		Text: "The agent could not continue the earlier session and started a new one: it does not remember what was said before this message."}
 }
 
 // String renders the line as the runner writes it.

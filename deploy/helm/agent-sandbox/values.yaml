@@ -49,6 +49,7 @@ sandboxd:
     defaultIdleTimeout: 1h
     readyTimeout: 3m
     idleCheckEvery: 1m
+    eventRetention: 0s    # delete events older than this (at least 24h); 0s = never
   preview:
     domain: preview.example.com
     authUrl: https://ai.example.com/api/preview/auth

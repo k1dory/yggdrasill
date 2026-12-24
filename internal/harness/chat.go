@@ -11,6 +11,7 @@ const (
 	RoleRequest  = "request"
 	RoleResolved = "resolved"
 	RoleCommands = "commands"
+	RoleSystem   = "system" // the earlier session could not be continued (acp.session_reset)
 )
 
 // Input modes: how the runner hands a message to the harness.
@@ -61,6 +62,8 @@ func ParseMessage(line string) (role, text string) {
 			return "assistant", strings.TrimSpace(l.Text)
 		case l.Type == ACPToolCall && l.Title != "":
 			return "tool", l.Title
+		case l.Type == ACPSessionReset && l.Text != "":
+			return RoleSystem, l.Text
 		}
 		return "", ""
 	}
