@@ -69,22 +69,30 @@ func receiveContent(o *orchestrator.Orchestrator, w http.ResponseWriter, r *http
 	return buf.Bytes(), done, nil
 }
 
+// readBlob reads a blob into memory reserved for it. done gives the memory back.
+func readBlob(ctx context.Context, o *orchestrator.Orchestrator, tenant, name string) (data []byte, done func(), err error) {
+	size, err := o.Store.BlobSize(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if done, err = o.Transfer(ctx, tenant, size); err != nil {
+		return nil, nil, err
+	}
+	if data, err = o.Store.GetBlob(ctx, name); err != nil {
+		done()
+		return nil, nil, err
+	}
+	return data, done, nil
+}
+
 // sendBlob writes a blob as the response, in memory reserved for it. Before the first byte head sets
 // the headers; an error comes before that too.
 func sendBlob(o *orchestrator.Orchestrator, w http.ResponseWriter, r *http.Request, tenant, name string, head func(data []byte)) error {
-	size, err := o.Store.BlobSize(r.Context(), name)
-	if err != nil {
-		return err
-	}
-	done, err := o.Transfer(r.Context(), tenant, size)
+	data, done, err := readBlob(r.Context(), o, tenant, name)
 	if err != nil {
 		return err
 	}
 	defer done()
-	data, err := o.Store.GetBlob(r.Context(), name)
-	if err != nil {
-		return err
-	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(o.Cfg.Files.Transfer))
 	defer rc.SetWriteDeadline(time.Time{}) //nolint:errcheck

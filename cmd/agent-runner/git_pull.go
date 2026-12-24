@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"agent-sandbox/internal/model"
@@ -30,7 +29,30 @@ const (
 )
 
 // workingTree is held by a run, and by a pull: neither starts while the other is at the files.
-var workingTree sync.Mutex
+var workingTree = make(treeLock, 1)
+
+type treeLock chan struct{}
+
+func (l treeLock) TryLock() bool {
+	select {
+	case l <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// Lock waits for the lock as long as ctx lasts: false without it.
+func (l treeLock) Lock(ctx context.Context) bool {
+	select {
+	case l <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (l treeLock) Unlock() { <-l }
 
 var runnerStart = time.Now()
 

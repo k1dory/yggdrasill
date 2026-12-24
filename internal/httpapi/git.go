@@ -98,9 +98,14 @@ func gitJSON[T any](p *Platform, w http.ResponseWriter, r *http.Request, sb *mod
 		return
 	}
 	defer done()
-	data, err := p.Orch.Store.GetBlob(r.Context(), res.Blob)
+	data, giveBack, err := readBlob(r.Context(), p.Orch, sb.Tenant, res.Blob)
+	if errors.Is(err, orchestrator.ErrBusy) {
+		writeOrchErr(w, err)
+		return
+	}
 	var out T
 	if err == nil {
+		defer giveBack()
 		err = json.Unmarshal(data, &out)
 	}
 	if err != nil {
