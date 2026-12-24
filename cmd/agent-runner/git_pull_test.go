@@ -352,3 +352,18 @@ func TestPullThatFailsOnTheWay(t *testing.T) {
 	_ = os.Chmod(w.top+"/ro", 0o755)
 	w.ok(".", pullIt, nil)
 }
+
+// A file in the way is found before the journal is written. A runner that died between the two would
+// have its successor take a file with the incoming content for the pull's own, and delete it.
+func TestAFileInTheWayIsFoundBeforeTheJournal(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may write anywhere")
+	}
+	w := pullWorld(t)
+	w.write(map[string]string{".git/info/exclude": "new\n", "new": "n\n"})
+	if err := os.Chmod(w.top+"/.git", 0o555); err != nil { // no journal can be written
+		t.Fatal(err)
+	}
+	defer os.Chmod(w.top+"/.git", 0o755) //nolint:errcheck
+	w.refused(model.GitLocalChanges, ".", pullIt)
+}
