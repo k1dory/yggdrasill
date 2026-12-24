@@ -1,6 +1,6 @@
 {{- if .Values.agent.docker.enabled }}
 {{- $sa := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "agent-sandbox.fullname" .) }}
-{{- $name := printf "%s-%s-pods" .Release.Namespace (include "agent-sandbox.fullname" .) }}
+{{- $name := include "agent-sandbox.dockerPolicy" . }}
 # The guard at the API server: whatever pod sandboxd asks for, it is one of the two shapes the
 # product has — locked-down containers, and in agent pods the engine sidecar with exactly the
 # relaxations it needs. Written as what is allowed; a defect in sandboxd or a crafted request
@@ -64,13 +64,17 @@ spec:
           && c.?securityContext.appArmorProfile.type.orValue('RuntimeDefault') == 'RuntimeDefault')
       message: "only the docker sidecar may be relaxed"
     - expression: >-
-        variables.engine.all(c, c.image == {{ include "agent-sandbox.dockerImage" . | squote }}
-          && c.?securityContext.runAsUser.orValue(0) == 1000
+        variables.engine.all(c, c.?securityContext.runAsUser.orValue(0) == 1000
           && c.?securityContext.runAsNonRoot.orValue(true)
           && c.?securityContext.capabilities.add.orValue([]).all(x, x in ['SETUID', 'SETGID'])
-          && c.?securityContext.seccompProfile.type.orValue('') == 'Localhost'
+          && c.?securityContext.seccompProfile.type.orValue('') == 'Localhost')
+      message: "the docker sidecar runs as uid 1000 under a seccomp profile of the node's, with SETUID and SETGID at most"
+    # A rule of its own: during an upgrade it refuses the other release's sandboxd, which knows
+    # this message (internal/kube/docker.go) and tries again.
+    - expression: >-
+        variables.engine.all(c, c.image == {{ include "agent-sandbox.dockerImage" . | squote }}
           && c.?securityContext.seccompProfile.localhostProfile.orValue('') == {{ include "agent-sandbox.dockerSeccomp" . | squote }})
-      message: "the docker sidecar runs the engine image as uid 1000 under its own seccomp profile, with SETUID and SETGID at most"
+      message: "the docker sidecar's image and seccomp profile must be those of the installed release"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

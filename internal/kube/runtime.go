@@ -216,6 +216,9 @@ const AnnotationVersion = "agent-sandbox.io/agent-version"
 type Runtime struct {
 	Client kubernetes.Interface
 	Cfg    PodConfig
+	// Stopping, closed when this process is to end, ends CreatePod's wait for another release's
+	// admission policy (docker.go). nil: never.
+	Stopping <-chan struct{}
 
 	net netGate // cluster network only: is the agents' NetworkPolicy enforced (netcheck.go)
 }
@@ -448,14 +451,14 @@ func (r *Runtime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, err
 	if c.PriorityClassName != "" {
 		pod.Spec.PriorityClassName = c.PriorityClassName
 	}
-	created, err := r.Client.CoreV1().Pods(c.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+	created, err := r.createPod(ctx, pod)
 	if apierrors.IsAlreadyExists(err) {
 		// The previous incarnation is still terminating (graceful deletion is asynchronous) or
 		// was left behind by a crash: make sure it is being deleted, wait for it to go, create.
 		if err := r.deleteAndWait(ctx, pod.Name); err != nil {
 			return "", fmt.Errorf("previous pod %s: %w", pod.Name, err)
 		}
-		created, err = r.Client.CoreV1().Pods(c.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+		created, err = r.createPod(ctx, pod)
 	}
 	if err != nil {
 		return "", err

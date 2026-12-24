@@ -269,7 +269,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 		if d := k.Docker; d.Image != "" {
 			docker = ptr.To(kube.DockerConfig(d))
 		}
-		rt = &kube.Runtime{Client: client, Cfg: kube.PodConfig{
+		rt = &kube.Runtime{Client: client, Stopping: ctx.Done(), Cfg: kube.PodConfig{
 			Namespace: k.Namespace, Image: k.Image, ImagePullPolicy: k.ImagePullPolicy, ServiceAccount: k.ServiceAccount,
 			NetworkAttachment: k.NetworkAttachment, CheckNetworkPolicy: k.NetworkAttachment == "", GatewayIP: k.GatewayIP, RegistrarURL: k.RegistrarURL, APIURL: k.APIURL,
 			TokenAudience: k.TokenAudience, RuntimeClassName: k.RuntimeClassName, StorageClass: k.StorageClass,

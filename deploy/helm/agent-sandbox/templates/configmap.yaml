@@ -125,6 +125,7 @@ data:
         image: {{ include "agent-sandbox.dockerImage" $ | quote }}
         seccomp_profile: {{ include "agent-sandbox.dockerSeccomp" $ | quote }}
         tun_resource: agent-sandbox.io/tun
+        admission_policy: {{ include "agent-sandbox.dockerPolicy" $ | quote }}
         storage: {{ .storage | quote }}
         cpu_request: {{ .resources.cpuRequest | quote }}
         cpu_limit: {{ .resources.cpuLimit | quote }}
