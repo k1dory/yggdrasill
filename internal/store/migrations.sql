@@ -446,6 +446,89 @@ BEGIN
 END
 $$;
 
+-- step 19: deleting a conversation
+-- erased_at: the text of the run (or the chat) was deleted. The run stays for accounting.
+-- erasures: conversations whose events are still being deleted, up to through_id; chat_id '*' is a
+-- whole sandbox: through_id 0 until the sandbox is gone, and the row stays when it is done.
+-- The triggers hold for every writer, older replicas included: after the short transaction that
+-- gives a conversation up (store EraseChat) nothing with text is stored for it. New runs and
+-- drafts take the shared form of its lock, so each is before it or after it.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS erased_at timestamptz;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS erased_at timestamptz;
+CREATE TABLE IF NOT EXISTS erasures (
+    sandbox_id   text NOT NULL,
+    chat_id      text NOT NULL,
+    through_id   bigint NOT NULL DEFAULT 0,
+    after_id     bigint NOT NULL DEFAULT 0,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    done_at      timestamptz,
+    PRIMARY KEY (sandbox_id, chat_id)
+);
+
+CREATE OR REPLACE FUNCTION runs_of_live_chat() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('agent-sandbox:erase:' || NEW.sandbox_id, 0));
+    IF EXISTS (SELECT 1 FROM erasures WHERE sandbox_id = NEW.sandbox_id AND chat_id = '*' AND through_id > 0) THEN
+        RAISE EXCEPTION 'the sandbox and its conversation were deleted' USING ERRCODE = 'ASE01';
+    END IF;
+    IF NEW.chat_id <> '' AND EXISTS (SELECT 1 FROM chats WHERE id = NEW.chat_id AND erased_at IS NOT NULL) THEN
+        RAISE EXCEPTION 'the chat was deleted' USING ERRCODE = 'ASE01';
+    END IF;
+    IF NEW.resume_of <> '' AND EXISTS (SELECT 1 FROM runs WHERE id = NEW.resume_of AND erased_at IS NOT NULL) THEN
+        IF NEW.mode = 'resume' THEN -- its task is the deleted one
+            RAISE EXCEPTION 'the conversation to resume was deleted' USING ERRCODE = 'ASE01';
+        END IF;
+        NEW.resume_of := '';
+        NEW.session := '';
+    END IF;
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS runs_of_live_chat ON runs;
+CREATE TRIGGER runs_of_live_chat BEFORE INSERT ON runs FOR EACH ROW EXECUTE FUNCTION runs_of_live_chat();
+
+CREATE OR REPLACE FUNCTION runs_erased_stay_so() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.task := '';
+    NEW.session := '';
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS runs_erased_stay_so ON runs;
+CREATE TRIGGER runs_erased_stay_so BEFORE UPDATE OF task, session ON runs FOR EACH ROW
+    WHEN (OLD.erased_at IS NOT NULL) EXECUTE FUNCTION runs_erased_stay_so();
+
+CREATE OR REPLACE FUNCTION run_partials_of_live_run() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('agent-sandbox:erase:' || NEW.sandbox_id, 0));
+    IF EXISTS (SELECT 1 FROM runs WHERE id = NEW.run_id AND erased_at IS NOT NULL) THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS run_partials_of_live_run ON run_partials;
+CREATE TRIGGER run_partials_of_live_run BEFORE INSERT ON run_partials FOR EACH ROW EXECUTE FUNCTION run_partials_of_live_run();
+
+-- As in step 18, and an event of an erased run keeps no text. The run is read under the lock: an
+-- erasure holds it to its commit, so an event is either before the erasure's own or sees it.
+CREATE OR REPLACE FUNCTION events_ordered_id() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    run record;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('agent-sandbox:events'));
+    IF NEW.run_id <> '' THEN
+        SELECT chat_id, erased_at INTO run FROM runs WHERE id = NEW.run_id;
+        NEW.chat_id := COALESCE(run.chat_id, '');
+        IF run.erased_at IS NOT NULL THEN
+            NEW.data := CASE WHEN NEW.type LIKE 'egress.%' THEN '{}' ELSE '' END;
+        END IF;
+    END IF;
+    NEW.id := nextval(pg_get_serial_sequence('events', 'id'));
+    RETURN NEW;
+END
+$$;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

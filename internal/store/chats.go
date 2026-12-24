@@ -31,6 +31,9 @@ var ErrTooMany = errors.New("too many")
 
 const chatCols = `id, sandbox_id, title, created_at`
 
+// A deleted chat keeps its row, without title: its id is not taken again and a repeated delete
+// finds it. To every read it is not there.
+
 func scanChat(row pgx.Row) (*model.Chat, error) {
 	var c model.Chat
 	err := row.Scan(&c.ID, &c.SandboxID, &c.Title, &c.CreatedAt)
@@ -60,7 +63,7 @@ func (p *Postgres) CreateChat(ctx context.Context, c *model.Chat, max int) error
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM chats WHERE sandbox_id=$1`, c.SandboxID).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM chats WHERE sandbox_id=$1 AND erased_at IS NULL`, c.SandboxID).Scan(&n); err != nil {
 			return err
 		}
 		if n >= max {
@@ -72,11 +75,11 @@ func (p *Postgres) CreateChat(ctx context.Context, c *model.Chat, max int) error
 }
 
 func (p *Postgres) GetChat(ctx context.Context, sandboxID, id string) (*model.Chat, error) {
-	return scanChat(p.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM chats WHERE id=$1 AND sandbox_id=$2`, id, sandboxID))
+	return scanChat(p.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM chats WHERE id=$1 AND sandbox_id=$2 AND erased_at IS NULL`, id, sandboxID))
 }
 
 func (p *Postgres) ListChats(ctx context.Context, sandboxID string) ([]*model.Chat, error) {
-	rows, err := p.pool.Query(ctx, `SELECT `+chatCols+` FROM chats WHERE sandbox_id=$1 ORDER BY created_at, id`, sandboxID)
+	rows, err := p.pool.Query(ctx, `SELECT `+chatCols+` FROM chats WHERE sandbox_id=$1 AND erased_at IS NULL ORDER BY created_at, id`, sandboxID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +87,7 @@ func (p *Postgres) ListChats(ctx context.Context, sandboxID string) ([]*model.Ch
 }
 
 func (p *Postgres) RenameChat(ctx context.Context, sandboxID, id, title string) (*model.Chat, error) {
-	return scanChat(p.pool.QueryRow(ctx, `UPDATE chats SET title=$3 WHERE id=$1 AND sandbox_id=$2 RETURNING `+chatCols, id, sandboxID, title))
+	return scanChat(p.pool.QueryRow(ctx, `UPDATE chats SET title=$3 WHERE id=$1 AND sandbox_id=$2 AND erased_at IS NULL RETURNING `+chatCols, id, sandboxID, title))
 }
 
 func (p *Postgres) LastSandboxEventID(ctx context.Context, sandboxID string) (id int64, err error) {
@@ -103,7 +106,7 @@ func (m *Memory) CreateChat(_ context.Context, c *model.Chat, max int) error {
 		if have.ID == c.ID {
 			return fmt.Errorf("%w: chat %s exists", ErrConflict, c.ID)
 		}
-		if have.SandboxID == c.SandboxID {
+		if have.SandboxID == c.SandboxID && have.ErasedAt == nil {
 			n++
 		}
 	}
@@ -126,7 +129,7 @@ func (m *Memory) GetChat(_ context.Context, sandboxID, id string) (*model.Chat, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chatLocked(sandboxID, id)
-	if c == nil {
+	if c == nil || c.ErasedAt != nil {
 		return nil, ErrNotFound
 	}
 	out := *c
@@ -137,7 +140,7 @@ func (m *Memory) ListChats(_ context.Context, sandboxID string) (out []*model.Ch
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, c := range m.chats {
-		if c.SandboxID == sandboxID {
+		if c.SandboxID == sandboxID && c.ErasedAt == nil {
 			out = append(out, &c)
 		}
 	}
@@ -148,7 +151,7 @@ func (m *Memory) RenameChat(_ context.Context, sandboxID, id, title string) (*mo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chatLocked(sandboxID, id)
-	if c == nil {
+	if c == nil || c.ErasedAt != nil {
 		return nil, ErrNotFound
 	}
 	c.Title = title
@@ -171,5 +174,11 @@ func (m *Memory) LastSandboxEventID(_ context.Context, sandboxID string) (id int
 func (m *Memory) inRunsChatLocked(e *model.Event) {
 	if r := m.runs[e.RunID]; r != nil {
 		e.ChatID = r.ChatID
+		if r.ErasedAt != nil {
+			e.Data = ""
+			if e.Type == model.EventEgressOK || e.Type == model.EventEgressDen {
+				e.Data = "{}"
+			}
+		}
 	}
 }

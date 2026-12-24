@@ -109,6 +109,9 @@ func finishPartialsTx(ctx context.Context, tx pgx.Tx, sandboxID, runID string, k
 func (m *Memory) PutRunPartial(_ context.Context, d *RunPartial, offset int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if r := m.runs[d.RunID]; r != nil && r.ErasedAt != nil {
+		return errPartialGap
+	}
 	now := time.Now()
 	for id, old := range m.partials {
 		if old.at.Before(now.Add(-partialTTL)) {

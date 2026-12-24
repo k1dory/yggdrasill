@@ -21,6 +21,7 @@ type Memory struct {
 	sandboxes map[string]*model.Sandbox
 	runs      map[string]*model.Run
 	chats     []model.Chat // oldest first
+	erasures  map[Erasure]memErasure
 	events    []*model.Event
 	instances map[int]*model.Instance
 	idem      map[string]*Idempotent
@@ -421,17 +422,6 @@ func (m *Memory) TouchSandbox(_ context.Context, id string, at time.Time) error 
 	return nil
 }
 
-func (m *Memory) DeleteSandbox(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.sandboxes[id]; !ok {
-		return ErrNotFound
-	}
-	delete(m.sandboxes, id)
-	m.chats = slices.DeleteFunc(m.chats, func(c model.Chat) bool { return c.SandboxID == id })
-	return nil
-}
-
 func (m *Memory) SandboxByPreviewHost(_ context.Context, host string) (*model.Sandbox, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -446,7 +436,7 @@ func (m *Memory) SandboxByPreviewHost(_ context.Context, host string) (*model.Sa
 // cloneRun copies the run with its optional times.
 func cloneRun(r *model.Run) *model.Run {
 	c := *r
-	c.StartedAt, c.FinishedAt = cloneTime(r.StartedAt), cloneTime(r.FinishedAt)
+	c.StartedAt, c.FinishedAt, c.ErasedAt = cloneTime(r.StartedAt), cloneTime(r.FinishedAt), cloneTime(r.ErasedAt)
 	return &c
 }
 
@@ -463,7 +453,11 @@ func (m *Memory) CreateRun(_ context.Context, r *model.Run) error {
 	if _, dup := m.runs[r.ID]; dup {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
-	m.runs[r.ID] = newRun(r)
+	n := newRun(r)
+	if err := m.admitRunLocked(n); err != nil {
+		return err
+	}
+	m.runs[r.ID] = n
 	return nil
 }
 
@@ -502,7 +496,9 @@ func (m *Memory) SetRunSession(_ context.Context, id, session string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	r.Session = session
+	if r.ErasedAt == nil {
+		r.Session = session
+	}
 	return nil
 }
 
@@ -727,6 +723,7 @@ func (m *Memory) PutIdempotent(_ context.Context, rec *Idempotent) error {
 		c.Seed, c.Generation, c.CreatedAt = cur.Seed, cur.Generation, m.idemNow()
 		c.keyedCreated, c.keyedSaid = cur.keyedCreated, cur.keyedSaid
 	}
+	c.Body = m.answerLocked(rec.Key, c.Body)
 	m.idem[rec.Key] = c
 	return nil
 }
@@ -1940,6 +1937,9 @@ func (m *Memory) AppendRunOutput(_ context.Context, b *OutputBatch) (*OutputResu
 	rest := b.Lines[res.Skipped:]
 	at := time.Now()
 	for _, l := range rest {
+		if r.ErasedAt != nil { // what it cost still counts, what it says is not kept
+			break
+		}
 		e := &model.Event{SandboxID: b.SandboxID, Tenant: r.Tenant, Slug: r.Slug, RunID: b.RunID, Type: model.EventRunOutput, Data: l.Data, At: at}
 		m.appendEventLocked(e)
 		res.Events = append(res.Events, e)
@@ -1947,7 +1947,7 @@ func (m *Memory) AppendRunOutput(_ context.Context, b *OutputBatch) (*OutputResu
 	if us, replace := batchUsage(rest); len(us) > 0 && r.Status != model.RunDone && r.Status != model.RunFailed {
 		addUsage(r, us, replace)
 	}
-	if s := batchSession(rest); s != "" {
+	if s := batchSession(rest); s != "" && r.ErasedAt == nil {
 		r.Session = s
 	}
 	if key != "" {
@@ -2002,6 +2002,9 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 	for _, next := range s.Next {
 		if m.runs[next.ID] != nil {
 			return nil, fmt.Errorf("queue the run after %s: run %s exists", s.RunID, next.ID)
+		}
+		if err := m.admitRunLocked(next); err != nil {
+			return nil, fmt.Errorf("queue the run after %s: %v", s.RunID, err)
 		}
 	}
 	undo := m.undoFor(r, "")
@@ -2197,7 +2200,11 @@ func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event)
 	if _, dup := m.runs[r.ID]; dup {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
-	m.runs[r.ID] = newRun(r)
+	n := newRun(r)
+	if err := m.admitRunLocked(n); err != nil {
+		return err
+	}
+	m.runs[r.ID] = n
 	m.inRunsChatLocked(e)
 	m.nextEvent++
 	e.ID = m.nextEvent
