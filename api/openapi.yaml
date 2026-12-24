@@ -127,6 +127,7 @@ paths:
         - { $ref: "#/components/parameters/after" }
       responses:
         "200":
+          headers: { X-Next-Cursor: { schema: { type: string }, description: "Present when there is a next page: the next `after`" } }
           description: OK
           content:
             application/json:
@@ -296,6 +297,7 @@ paths:
         - { $ref: "#/components/parameters/after" }
       responses:
         "200":
+          headers: { X-Next-Cursor: { schema: { type: string }, description: "Present when there is a next page: the next `after`" } }
           description: OK
           content:
             application/json:
@@ -619,7 +621,7 @@ paths:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: wake, in: query, schema: { type: boolean, default: true } }
       responses:
-        "200": { description: "The file, with its detected Content-Type and X-File-Size", content: { "*/*": { schema: { type: string, format: binary } } } }
+        "200": { headers: { X-File-Size: { schema: { type: integer, format: int64 } } }, description: "The file, with its detected Content-Type and X-File-Size", content: { "*/*": { schema: { type: string, format: binary } } } }
         "404": { $ref: "#/components/responses/Error" }
         "413": { description: "File larger than 16 MiB", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { $ref: "#/components/responses/Error" }
@@ -676,6 +678,7 @@ paths:
         - { name: limit, in: query, schema: { type: integer, default: 1000 } }
       responses:
         "200":
+          headers: { X-Next-Cursor: { schema: { type: string }, description: "Present when there is a next page: the next `after`" }, X-Events-Deleted-Through: { schema: { type: integer, format: int64 }, description: "A read from the beginning: the last event id the event retention deleted" } }
           description: Stream or page
           content:
             text/event-stream:
@@ -1803,6 +1806,12 @@ paths:
         The admin bootstraps a tenant with its first key; the tenant then issues its own (one per
         pipeline or person). `ttl` is a Go duration (`720h`); empty means no expiry, capped by the
         server's `api_keys.max_ttl`. The secret is `sbk_<id>_<random>`; the store keeps a hash.
+
+        With `Idempotency-Key` one key is issued per tenant and header value, for as long as that key
+        is on record (also revoked), whatever the body of the repeat. The secret is not stored, so a
+        repeat is not replayed: it is a 409 with the issued key's id in `key_id`. If the first
+        response was lost, rotate that key, or revoke it and retry with a new header value.
+      parameters: [{ name: Idempotency-Key, in: header, schema: { type: string, maxLength: 200 }, description: "Issues one key for this tenant and value; a repeat is a 409 with `key_id`" }]
       requestBody:
         required: true
         content:
@@ -1821,7 +1830,7 @@ paths:
         "403": { $ref: "#/components/responses/ScopeForbidden" }
         "422": { description: "Bad name or ttl", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { $ref: "#/components/responses/KeysDisabled" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409": { description: "This Idempotency-Key issued a key before: its id is in `key_id` (`conflict`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { $ref: "#/components/responses/TooLarge" }
         "429": { $ref: "#/components/responses/RateLimited" }
         default: { $ref: "#/components/responses/Error" }
@@ -1941,7 +1950,7 @@ paths:
                   env:
                     type: object
                     additionalProperties: { type: string }
-                    description: "Current environment version per policy slug; compare with a sandbox's env_version to see drift"
+                    description: "Current environment version per policy slug the caller may use (see GET /v1/policies); compare with a sandbox's env_version to see drift"
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
@@ -2030,7 +2039,7 @@ paths:
   /v1/policies:
     get:
       tags: [sandboxes]
-      summary: Loaded egress policy slugs
+      summary: Egress policy slugs the caller may create a sandbox with (the admin sees every loaded one)
       responses:
         "200":
           description: OK
@@ -2107,6 +2116,7 @@ paths:
         - { name: stream, in: query, schema: { type: boolean, default: false } }
       responses:
         "200":
+          headers: { X-Next-Cursor: { schema: { type: string }, description: "Present when there is a next page: the next `after`" }, X-Events-Deleted-Through: { schema: { type: integer, format: int64 }, description: "A read from the beginning: the last event id the event retention deleted" } }
           description: Page or stream
           content:
             application/json:
@@ -2232,6 +2242,7 @@ paths:
         - { name: wait, in: query, schema: { type: string, default: 30s } }
       responses:
         "200":
+          headers: { X-Run-Queued: { schema: { type: string, enum: ["1"] }, description: "With `queued`: another run of the sandbox waits" } }
           description: Input events
           content:
             application/json:
@@ -2570,6 +2581,7 @@ components:
         plan: { type: object, description: "invalid_plan of an apply: the plan with the problems per document" }
         rollback: { type: object, description: "invalid_plan or nothing_to_roll_back of a rollback: the rollback" }
         apply: { $ref: "#/components/schemas/Apply", description: "conflict of an apply: the apply the key or plan belongs to" }
+        key_id: { type: string, description: "conflict of issuing an API key: the key this Idempotency-Key issued before" }
     CreateSandbox:
       type: object
       required: [name, slug, owner]
