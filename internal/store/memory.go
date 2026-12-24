@@ -37,7 +37,8 @@ type Memory struct {
 	oauth     map[string]*memOAuth      // tenant|name
 	nextInst  int
 	nextEvent int64
-	batches   map[string]memBatch // run|batch id → progress (Postgres: run_output_batches)
+	pruned    map[prunedKey]prunedMark // Postgres: events_pruned
+	batches   map[string]memBatch      // run|batch id → progress (Postgres: run_output_batches)
 	// idemNow is the clock of Idempotency-Key reservations (time.Now; tests move it to age one).
 	idemNow func() time.Time
 }
@@ -1983,7 +1984,13 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 	if !slices.Contains(s.From, r.Status) {
 		return nil, ErrConflict
 	}
+	if s.Next != nil && m.runs[s.Next.ID] != nil {
+		return nil, fmt.Errorf("queue the run after %s: run %s exists", s.RunID, s.Next.ID)
+	}
 	undo := m.undoFor(r, "")
+	if s.Next != nil {
+		m.runs[s.Next.ID] = cloneRun(s.Next)
+	}
 	r.Status, r.ExitCode, r.FinishedAt = s.To, s.ExitCode, &s.FinishedAt
 	if s.Usage != nil {
 		r.Usage = *s.Usage
@@ -1996,6 +2003,9 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 	}
 	if err := faultAt(m, FaultSettle); err != nil {
 		undo.rollback()
+		if s.Next != nil {
+			delete(m.runs, s.Next.ID)
+		}
 		for _, e := range s.Events {
 			e.ID = 0
 		}

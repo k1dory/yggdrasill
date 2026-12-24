@@ -262,8 +262,22 @@ func (g *Gateway) pollInput(w http.ResponseWriter, r *http.Request, id *identity
 		writeErr(w, http.StatusBadRequest, errors.New("after must be an integer event id"))
 		return
 	}
+	// A runner that says whether it knows of a queued run (?queued=0 or 1) is told when that
+	// changes: a conversation waiting for the person then ends at once instead of holding the next
+	// run for the whole idle period. Read before the events, so the answer that brings the news
+	// also brings every message sent before it.
+	known := r.URL.Query().Get("queued")
+	queued := false
 	deadline := time.Now().Add(waitParam(r))
 	for {
+		if known != "" {
+			_, err := g.Orch.Store.QueuedRun(r.Context(), id.SandboxID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			queued = err == nil
+		}
 		// Filter by type in the store, so a run that writes a lot of output cannot push a
 		// message or a cancel beyond the page the poll reads.
 		// Type and run scope are both applied in the store, before LIMIT: events of other runs
@@ -277,7 +291,10 @@ func (g *Gateway) pollInput(w http.ResponseWriter, r *http.Request, id *identity
 		if out == nil {
 			out = []*model.Event{}
 		}
-		if len(out) > 0 || time.Now().After(deadline) {
+		if len(out) > 0 || time.Now().After(deadline) || known != "" && queued != (known == "1") {
+			if queued {
+				w.Header().Set("X-Run-Queued", "1")
+			}
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
@@ -304,7 +321,18 @@ func (g *Gateway) finish(w http.ResponseWriter, r *http.Request, id *identity.Id
 		writeBodyErr(w, err)
 		return
 	}
-	if err := g.Orch.FinishRunAttempt(r.Context(), id.SandboxID, run.ID, attempt, req.ExitCode, req.Usage); err != nil {
+	res := orchestrator.RunResult{Attempt: attempt, ExitCode: req.ExitCode, Usage: req.Usage}
+	// A header, not a field of the body: a control plane of an older release refuses a field it
+	// does not know, and the runner would take that for the final answer.
+	if h := r.Header.Get("X-Run-Last-Input"); h != "" {
+		n, err := strconv.ParseInt(h, 10, 64)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("X-Run-Last-Input must be an input event id, or 0"))
+			return
+		}
+		res.LastInput = &n
+	}
+	if err := g.Orch.FinishRunResult(r.Context(), id.SandboxID, run.ID, res); err != nil {
 		writeOrchErr(w, err)
 		return
 	}

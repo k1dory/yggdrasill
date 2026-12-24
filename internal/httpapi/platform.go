@@ -922,11 +922,14 @@ func (p *Platform) events(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, q.err)
 		return
 	}
+	if !p.startAfterPruned(w, r, &f) {
+		return
+	}
 	if !stream {
 		f.Limit = limit + 1
-		evs, err := p.Orch.Store.QueryEvents(r.Context(), f)
+		evs, err := p.firstEvents(r.Context(), f)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
+			writeLogErr(w, err)
 			return
 		}
 		if evs == nil {
@@ -939,10 +942,12 @@ func (p *Platform) events(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, evs)
 		return
 	}
+	read := p.firstEvents
 	streamSSE(w, r, hubWake(p.Hub, id), 20*time.Second, f.AfterID, func(ctx context.Context, after int64) ([]sseItem, int64, error) {
 		g := f
 		g.AfterID, g.Limit = after, ssePageSize
-		evs, err := p.Orch.Store.QueryEvents(ctx, g)
+		evs, err := read(ctx, g)
+		read = p.Orch.Store.QueryEvents
 		return eventItems(evs), lastID(evs, after), err
 	})
 }
@@ -1081,10 +1086,14 @@ func (p *Platform) trace(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.Types = strings.Split(t, ",")
 	}
+	if !p.startAfterPruned(w, r, &f) {
+		return
+	}
+	after = f.AfterID
 	if !stream {
-		evs, err := p.Orch.Store.QueryEvents(r.Context(), f)
+		evs, err := p.firstEvents(r.Context(), f)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
+			writeLogErr(w, err)
 			return
 		}
 		if evs == nil {
@@ -1134,11 +1143,14 @@ func (p *Platform) trace(w http.ResponseWriter, r *http.Request) {
 		}
 		return wake, cancel, checkpoint, nil
 	}
+	query := p.firstEvents
 	streamSSE(w, r, open, 20*time.Second, after, func(ctx context.Context, after int64) ([]sseItem, int64, error) {
+		read := query
+		query = p.Orch.Store.QueryEvents
 		if after >= head {
 			g := live
 			g.AfterID, g.Limit = after, ssePageSize
-			evs, err := p.Orch.Store.QueryEvents(ctx, g)
+			evs, err := read(ctx, g)
 			return bounded(eventItems(evs)), lastID(evs, after), err
 		}
 		// The replay: the window, and ids up to the head only. An event above the head is
@@ -1147,7 +1159,7 @@ func (p *Platform) trace(w http.ResponseWriter, r *http.Request) {
 		// The page is in id order, so cutting it at the head is exact.
 		g := f
 		g.AfterID, g.Limit = after, ssePageSize
-		evs, err := p.Orch.Store.QueryEvents(ctx, g)
+		evs, err := read(ctx, g)
 		if err != nil {
 			return nil, after, err
 		}
@@ -1261,6 +1273,7 @@ const (
 	CodeCredential        = "credential"           // 422: the credential a spec names is not available
 	CodeStopped           = "stopped"              // 409: an apply of a sync did not finish
 	CodeRateLimited       = "rate_limited"         // 429: too many attempts from this address
+	CodeCursorExpired     = "cursor_expired"       // 410: events after the cursor were deleted (event retention)
 	CodePreviewTaken      = "preview_host_taken"   // 409: another sandbox holds the preview host
 )
 
@@ -1276,6 +1289,8 @@ func codeFor(status int) string {
 		return CodeNotFound
 	case http.StatusConflict:
 		return CodeConflict
+	case http.StatusGone:
+		return CodeCursorExpired
 	case http.StatusRequestEntityTooLarge:
 		return CodeTooLarge
 	case http.StatusTooManyRequests:

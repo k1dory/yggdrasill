@@ -91,7 +91,10 @@ answers and the run records.
    finishes with its exit code and usage. In `stream-json` mode the runner also closes the
    conversation by itself after `chat_idle` seconds without a message following a completed turn
    (default 10 minutes), so an idle chat does not hold a pod and a run open forever. The next
-   message resumes the session (point 2). Cancelling a run (`/cancel`) stops the harness and
+   message resumes the session (point 2). A queued run (`POST /runs`) does not wait for that period:
+   the open conversation closes as soon as its turn ends. A message that arrives while the
+   conversation closes is not lost: the runner reports the last input its harness took, and what
+   came after it is queued as the next run in the write that finishes this one. Cancelling a run (`/cancel`) stops the harness and
    everything it started (its process group): SIGINT first (`claude -p` completes its turn and
    writes its result on it), SIGTERM 5 seconds later if it is still running. Whatever the harness
    leaves running in its group when it exits gets SIGTERM, then SIGKILL 10 seconds later.
@@ -395,7 +398,7 @@ restarts and replicas and needs no second store. Each turn is `{id, run_id, role
 | `user`      | `run.queued` (the task or the message a run was created with), `input` events    |
 | `assistant` | text blocks of Claude Code `assistant` lines; Codex `agent_message` items        |
 | `tool`      | tool calls (`tool_use` blocks): the tool name                                    |
-| `system`    | run boundaries: `run done` / `run failed` / `run cancelled`, a rollout resume    |
+| `system`    | run boundaries: `run done` / `run failed` / `run cancelled`, a rollout resume, a run that carries messages the previous one never took; `acp.session_reset` (in `data`): the earlier session could not be continued and the agent started a new one |
 | `log`       | any other harness output line, only with `?raw=true`                             |
 
 `id` is the event the turn came from; `?after=<id>` and the SSE `Last-Event-ID` continue from

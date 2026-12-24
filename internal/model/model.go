@@ -421,6 +421,7 @@ type Message struct {
 	// Data is the structured event behind a request, resolved or commands turn, as the runner
 	// wrote it (an acp.request, acp.request_resolved or acp.commands line, docs/chat-and-files.md):
 	// what a client needs to show the request and answer it, or to list the agent's commands.
+	// On a system turn, the acp.session_reset line: the earlier session could not be continued.
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
@@ -440,6 +441,9 @@ const (
 	// RoleCommands: the slash commands the agent offers now (the whole list each time it changes).
 	RoleCommands = "commands"
 )
+
+// ConversationEvents are the event types a sandbox's conversation (Message) is derived from.
+var ConversationEvents = []string{EventRunQueued, EventInput, EventRunOutput, EventRunDone}
 
 // FSRequest is the payload of an fs.request event: one file operation the control plane
 // asks the running pod to perform in its workspace. Paths are relative to /workspace.

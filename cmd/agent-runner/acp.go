@@ -472,6 +472,10 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 			return s, false
 		}
 		s.id, s.fresh, st = ns.SessionId, true, acpSessionState{Modes: ns.Modes, Options: ns.ConfigOptions}
+		if run.Session != "" && run.ResumeOf != "" {
+			// The conversation goes on without its past: the person is told, not only the log.
+			emit(harness.SessionReset(run.Session, string(ns.SessionId)).String())
+		}
 	}
 	configureACPSession(func() (context.Context, context.CancelFunc) { return call(setup) }, conn, s.id, st, acpSettings{mode: os.Getenv("HARNESS_MODE"), model: os.Getenv("SANDBOX_MODEL"),
 		thoughtLevel: os.Getenv("HARNESS_THOUGHT_LEVEL")}, notice)
@@ -750,6 +754,7 @@ type promptQueue struct {
 	steer     func(text string) bool
 	steering  []string // messages waiting for the worker, in order
 	steerBusy bool     // the worker is running
+	steerHeld bool     // the worker holds a message neither taken by the turn nor queued yet
 	// onReply takes a person's answer to a request of the agent (a reply input event).
 	onReply func(data string)
 	// onClose runs when the input closes: what waits on a person is given up.
@@ -817,17 +822,32 @@ func (q *promptQueue) steerAll() {
 		}
 		text := q.steering[0]
 		q.steering = q.steering[1:]
+		q.steerHeld = true
 		inTurn := q.inTurn
 		q.mu.Unlock()
-		if !failed && inTurn && q.steer(text) {
+		taken := !failed && inTurn && q.steer(text)
+		q.mu.Lock()
+		q.steerHeld = false
+		if taken {
+			q.mu.Unlock()
 			continue
 		}
 		failed = true
-		q.mu.Lock()
 		q.queue = append(q.queue, text)
 		q.signal()
 		q.mu.Unlock()
 	}
+}
+
+// waiting is how many of the messages sent the agent has not been given.
+func (q *promptQueue) waiting() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := len(q.queue) + len(q.steering)
+	if q.steerHeld {
+		n++
+	}
+	return n
 }
 
 func (q *promptQueue) Close() error {
