@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,6 +47,12 @@ type client struct {
 	// inputs: run id → *inputLog, what its harness took of its input (input_log.go), sent as
 	// X-Run-Input-Taken with every call and X-Run-Last-Input with the run's result.
 	inputs sync.Map
+	// files is held while an uploaded file is written, and while the files of deleted conversations
+	// are looked up and removed (erase.go).
+	files sync.Mutex
+	// erased: nothing of a deleted conversation is known to be left, so a run may wait for the next
+	// erasure (X-Runner-Can: erase-files).
+	erased atomic.Bool
 }
 
 // stampRun adds X-Run-Attempt and the run's traceparent to a call about a run this runner
@@ -100,6 +107,9 @@ func (c *client) doHeader(ctx context.Context, method, path string, body []byte,
 	c.stampRun(req)
 	if strings.HasPrefix(path, "/agent/runs/next") {
 		req.Header.Set("X-Runner-Can", "switch-model")
+		if c.erased.Load() {
+			req.Header.Add("X-Runner-Can", "erase-files")
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -152,7 +162,9 @@ func serveAndDrain(ctx context.Context, c *client) {
 
 // serveRuns long-polls for runs and executes them one after the other until ctx ends (SIGTERM).
 func serveRuns(ctx context.Context, c *client) {
+	left := eraser{c: c, retry: map[int64]eraseRetry{}}
 	for ctx.Err() == nil {
+		c.erased.Store(left.erase(ctx))
 		var run model.Run
 		code, err := c.do(ctx, http.MethodGet, "/agent/runs/next?wait=30s", nil, &run)
 		if err != nil {

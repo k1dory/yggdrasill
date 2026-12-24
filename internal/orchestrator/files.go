@@ -47,7 +47,7 @@ func CleanFSPath(p string) (string, error) {
 // FS asks the sandbox's pod to perform one file operation and waits for its answer. A
 // sleeping sandbox is woken first when wake is set (otherwise ErrConflict). The pod answers
 // through an fs.result event, so the request works whichever replica the pod talks to.
-func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSRequest, wake bool, timeout time.Duration) (*model.FSResult, error) {
+func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSRequest, wake bool, timeout time.Duration) (res *model.FSResult, err error) {
 	if o.Hub == nil {
 		return nil, errors.New("file operations need the event hub")
 	}
@@ -75,6 +75,17 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 		if _, err := o.Wake(ctx, sandboxID); err != nil {
 			return nil, err
 		}
+	}
+	if req.Op == model.FSWrite {
+		undo, err := o.keepWritten(ctx, sandboxID, req.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if res == nil || !res.OK {
+				undo()
+			}
+		}()
 	}
 	req.ID = newID("fs")
 	// Only answers: a run streaming output meanwhile must not crowd the answer out of the buffer.

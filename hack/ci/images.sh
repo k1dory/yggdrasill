@@ -155,14 +155,16 @@ acp_in_image "$agent" TestACPCodexExampleCreatesSession TestACPOpenCodeExampleCr
   TestACPCodexExampleAnswersThroughTheGateway TestACPOpenCodeExampleAnswersThroughTheGateway \
   TestACPOpenCodeExampleRunsNoPluginOfTheRepository \
   TestACPClaudeExampleTakesTheSystemPromptAndMode TestACPClaudeExampleAnswersThroughTheGateway \
-  TestACPCodexChatGPTExampleAnswersThroughTheGateway
+  TestACPCodexChatGPTExampleAnswersThroughTheGateway \
+  TestEraseSessionOfClaude TestEraseSessionOfCodex TestEraseSessionOfOpenCode
 
 echo "== agent-hermes image: Hermes pinned and labelled, a sandbox agent image, its ACP session offline"
 label=$(docker inspect -f '{{ index .Config.Labels "io.agent-sandbox.harness.hermes.version" }}' "$hermes")
 [ "$label" = "$HERMES_VERSION" ] || ci_die "images: agent-hermes label says '$label', versions.env says $HERMES_VERSION"
 SMOKE_HARNESSES=hermes hack/smoke-image.sh "$hermes"
 python3 hack/test-netlock.py "$hermes"
-acp_in_image "$hermes" TestACPHermesExampleCreatesAndLoadsASession TestACPHermesExampleAnswersThroughTheGateway
+acp_in_image "$hermes" TestACPHermesExampleCreatesAndLoadsASession TestACPHermesExampleAnswersThroughTheGateway \
+  TestEraseSessionOfHermes
 
 echo "== agent image: smoke test and network lock"
 hack/smoke-image.sh "$agent"

@@ -311,6 +311,8 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 		"GET /agent/services":                {"/agent/services?wait=10ms", nil, 200},
 		"POST /agent/services/{name}/status": {"/agent/services/web/status", `{"revision":1,"state":"failed"}`, 404},
 		"GET /agent/blobs/{name...}":         {"/agent/blobs/{blob}", nil, 404},
+		"GET /agent/erasures":                {"/agent/erasures", nil, 200},
+		"DELETE /agent/erasures/{erasure}":   {"/agent/erasures/1", nil, 204},
 		// Allowed by the policy, and the only credential the operator holds is alice's.
 		"GET /authz":  {"/authz", nil, 502},
 		"POST /authz": {"/authz", nil, 502},

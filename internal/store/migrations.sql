@@ -553,6 +553,42 @@ CREATE TABLE IF NOT EXISTS services (
 );
 ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS services_runner integer NOT NULL DEFAULT 0;
 
+-- step 21: what deleted conversations left on the volume
+-- The agent's sessions and the attachments the pod's runner is to erase. A run gives its session up
+-- here when it is erased, and when it names one after that.
+CREATE TABLE IF NOT EXISTS agent_erasures (
+    id         bigserial PRIMARY KEY,
+    sandbox_id text NOT NULL REFERENCES sandboxes (id) ON DELETE CASCADE,
+    kind       text NOT NULL,
+    name       text NOT NULL,
+    UNIQUE (sandbox_id, kind, name)
+);
+
+CREATE OR REPLACE FUNCTION runs_session_to_erase() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO agent_erasures (sandbox_id, kind, name)
+        SELECT id, 'session', OLD.session FROM sandboxes WHERE id = OLD.sandbox_id FOR KEY SHARE
+        ON CONFLICT DO NOTHING;
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS runs_session_to_erase ON runs;
+CREATE TRIGGER runs_session_to_erase BEFORE UPDATE OF erased_at ON runs FOR EACH ROW
+    WHEN (OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND OLD.session <> '') EXECUTE FUNCTION runs_session_to_erase();
+
+CREATE OR REPLACE FUNCTION runs_erased_stay_so() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.session <> '' THEN
+        INSERT INTO agent_erasures (sandbox_id, kind, name)
+            SELECT id, 'session', NEW.session FROM sandboxes WHERE id = NEW.sandbox_id FOR KEY SHARE
+            ON CONFLICT DO NOTHING;
+    END IF;
+    NEW.task := '';
+    NEW.session := '';
+    RETURN NEW;
+END
+$$;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

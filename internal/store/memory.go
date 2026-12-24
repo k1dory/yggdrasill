@@ -22,6 +22,8 @@ type Memory struct {
 	runs       map[string]*model.Run
 	chats      []model.Chat // oldest first
 	erasures   map[Erasure]memErasure
+	agentFiles []memAgentErasure
+	nextErase  int64
 	services   map[string]*memServices // by sandbox
 	serviceRev int64
 	events     []*model.Event
@@ -501,6 +503,8 @@ func (m *Memory) SetRunSession(_ context.Context, id, session string) error {
 	}
 	if r.ErasedAt == nil {
 		r.Session = session
+	} else {
+		m.eraseAgentLocked(r.SandboxID, model.EraseSession, session)
 	}
 	return nil
 }
@@ -1950,7 +1954,9 @@ func (m *Memory) AppendRunOutput(_ context.Context, b *OutputBatch) (*OutputResu
 	if us, replace := batchUsage(rest); len(us) > 0 && r.Status != model.RunDone && r.Status != model.RunFailed {
 		addUsage(r, us, replace)
 	}
-	if s := batchSession(rest); s != "" && r.ErasedAt == nil {
+	if s := batchSession(rest); s != "" && r.ErasedAt != nil {
+		m.eraseAgentLocked(r.SandboxID, model.EraseSession, s)
+	} else if s != "" {
 		r.Session = s
 	}
 	if key != "" {

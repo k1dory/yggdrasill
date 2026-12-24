@@ -2417,11 +2417,14 @@ paths:
           schema: { type: string, default: 30s }
         - name: X-Runner-Can
           in: header
-          schema: { type: string, enum: [switch-model] }
+          schema: { type: string, enum: [switch-model, erase-files] }
           description: |
             What the runner's release can do. `switch-model`: it starts a run on its `requested_model`
             and puts an ACP agent on the `model` of an `input` event. Without it a run that asks for a
             model fails at once with an `acp.model` line instead of being answered by another model.
+            `erase-files` (a header line of its own): the answer is 204, at once and without a run, while
+            `GET /agent/erasures` has something; the runner erases that and asks again. One that could
+            not erase leaves the value out, and gets its runs.
       responses:
         "200":
           description: A run, now marked running
@@ -2611,6 +2614,46 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Event" }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/erasures:
+    get:
+      tags: [agent]
+      security: [{ mtls: [] }]
+      summary: What deleted conversations left on the sandbox's volume, for the runner to erase
+      description: |
+        At most 100, oldest first. Erase each, then `DELETE /agent/erasures/{erasure}`; what was not
+        acknowledged is listed again. A control plane of an older release answers 404.
+      responses:
+        "200":
+          description: What is to be erased now
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [erasures]
+                properties:
+                  erasures:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, kind, name]
+                      properties:
+                        id: { type: integer, format: int64 }
+                        kind: { type: string, enum: [session, file] }
+                        name: { type: string, description: "`session`: the agent's session id. `file`: a path in the workspace, in `uploads/`" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/erasures/{erasure}:
+    delete:
+      tags: [agent]
+      security: [{ mtls: [] }]
+      summary: It is erased (safe to repeat)
+      parameters:
+        - { name: erasure, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "204": { description: Not listed any more }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/CertificateRefused" }
         default: { $ref: "#/components/responses/Error" }
   /agent/services:

@@ -132,7 +132,10 @@ func (c *client) serveFile(ctx context.Context, root string, req model.FSRequest
 			res.Error = "download: " + err.Error()
 			return res
 		}
-		if err := writeFile(ws, rel, data); err != nil {
+		c.files.Lock()
+		err = writeFile(ws, rel, data)
+		c.files.Unlock()
+		if err != nil {
 			res.Error = fsError(err)
 			return res
 		}
