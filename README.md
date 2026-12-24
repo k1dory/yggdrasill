@@ -153,7 +153,7 @@ sandboxctl create -name shop -slug backend-dev -owner alice -repo https://git.ex
 sandboxctl run sb_1234 "add integration tests for the checkout flow"
 sandboxctl watch sb_1234                 # live output, status changes, your own messages
 sandboxctl say sb_1234 run_5678 "use pytest, not unittest"
-sandboxctl preview sb_1234 -port 3000    # https://shop-<key>.preview.example.com
+sandboxctl preview sb_1234 -port 3000    # https://shop-<key>.preview.example.com; the server behind it: docs/chat-and-files.md, Services
 sandboxctl sleep sb_1234                 # or wait an hour of silence
 sandboxctl version                       # control plane build, agent versions, env version per slug
 sandboxctl rollout -version canary -slug backend-dev -percent 10

@@ -17,31 +17,33 @@ import (
 
 // Memory is an in-memory Store for tests and `runtime: fake` development.
 type Memory struct {
-	mu        sync.Mutex
-	sandboxes map[string]*model.Sandbox
-	runs      map[string]*model.Run
-	chats     []model.Chat // oldest first
-	erasures  map[Erasure]memErasure
-	events    []*model.Event
-	instances map[int]*model.Instance
-	idem      map[string]*Idempotent
-	blobs     map[string][]byte
-	blobAt    map[string]time.Time
-	tenants   map[string]chan struct{}        // a one-slot semaphore per tenant: a wait can give up with its ctx
-	catalog   map[string][]*model.CatalogItem // kind|tenant|name → revisions
-	applies   map[string]*model.Apply
-	apiKeys   map[string]*model.APIKey
-	keyOrigin map[string]*time.Time // api key id → its original_expires_at (Postgres: a column)
-	tokenUses map[string]tokenUse
-	gitSyncs  map[string]*model.GitSync
-	gitJobs   map[string]*model.GitJob
-	creds     map[string]*memCredential // tenant|name
-	oauth     map[string]*memOAuth      // tenant|name
-	nextInst  int
-	nextEvent int64
-	pruned    map[prunedKey]prunedMark // Postgres: events_pruned
-	batches   map[string]memBatch      // run|batch id → progress (Postgres: run_output_batches)
-	partials  map[string]RunPartial    // run id → its draft (Postgres: run_partials)
+	mu         sync.Mutex
+	sandboxes  map[string]*model.Sandbox
+	runs       map[string]*model.Run
+	chats      []model.Chat // oldest first
+	erasures   map[Erasure]memErasure
+	services   map[string]*memServices // by sandbox
+	serviceRev int64
+	events     []*model.Event
+	instances  map[int]*model.Instance
+	idem       map[string]*Idempotent
+	blobs      map[string][]byte
+	blobAt     map[string]time.Time
+	tenants    map[string]chan struct{}        // a one-slot semaphore per tenant: a wait can give up with its ctx
+	catalog    map[string][]*model.CatalogItem // kind|tenant|name → revisions
+	applies    map[string]*model.Apply
+	apiKeys    map[string]*model.APIKey
+	keyOrigin  map[string]*time.Time // api key id → its original_expires_at (Postgres: a column)
+	tokenUses  map[string]tokenUse
+	gitSyncs   map[string]*model.GitSync
+	gitJobs    map[string]*model.GitJob
+	creds      map[string]*memCredential // tenant|name
+	oauth      map[string]*memOAuth      // tenant|name
+	nextInst   int
+	nextEvent  int64
+	pruned     map[prunedKey]prunedMark // Postgres: events_pruned
+	batches    map[string]memBatch      // run|batch id → progress (Postgres: run_output_batches)
+	partials   map[string]RunPartial    // run id → its draft (Postgres: run_partials)
 	// idemNow is the clock of Idempotency-Key reservations (time.Now; tests move it to age one).
 	idemNow func() time.Time
 }
@@ -58,6 +60,7 @@ func (m *Memory) SetIdempotencyClock(now func() time.Time) {
 func NewMemory() *Memory {
 	return &Memory{
 		sandboxes: map[string]*model.Sandbox{},
+		services:  map[string]*memServices{},
 		runs:      map[string]*model.Run{},
 		instances: map[int]*model.Instance{},
 		idem:      map[string]*Idempotent{},

@@ -109,6 +109,7 @@ tags:
   - name: conversation
   - name: files
   - name: events
+  - name: services
   - name: preview
   - name: accounting
   - name: agent
@@ -507,6 +508,93 @@ paths:
           headers: { X-Next-Cursor: { schema: { type: string } } }
           content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Message" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/services:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [services]
+      summary: The sandbox's services by name, without their logs
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Service" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/services/{name}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - { name: name, in: path, required: true, schema: { type: string }, description: "Up to 32 of a-z, 0-9 and -, neither first nor last a -" }
+    put:
+      tags: [services]
+      summary: Declare or replace a service
+      description: |
+        A command the sandbox keeps running beside the agent's runs, listening on `port`: a dev
+        server behind the preview, for one. It has the rights and the environment of the agent's
+        processes, starts with every pod of the sandbox and is started again when it ends. It must
+        stay in the foreground.
+
+        The same body again changes nothing, except that a service which has `failed` is started
+        again. Another one stops the old process with everything it started and then starts the new
+        one. A sleeping sandbox is not woken, and a service keeps none awake. A sandbox has at most 3
+        services (429 `quota_exceeded`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command, port]
+              properties:
+                command: { type: string, maxLength: 4096, description: "Run by `/bin/sh -lc`" }
+                workdir: { type: string, maxLength: 1024, description: "Directory inside the workspace, relative to it (or under `/workspace`); absent: its root. The checkout is `repo`" }
+                port: { type: integer, minimum: 1, maximum: 65535, description: "The port the command listens on, on all addresses (`0.0.0.0`): the preview cannot reach a loopback one. Not 4480, the sandbox's own" }
+      responses:
+        "200":
+          description: Replaced, or as it was
+          content: { application/json: { schema: { $ref: "#/components/schemas/Service" } } }
+        "201":
+          description: Declared
+          content: { application/json: { schema: { $ref: "#/components/schemas/Service" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: "`service_port_taken`: another service of the sandbox has the port; `runner_outdated`: the running pod's agent image is of a release without services; `conflict`: the sandbox is being deleted"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [services]
+      summary: A service, its state and the end of its log
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/Service" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [services]
+      summary: Stop a service, with everything it started, and forget it
+      responses:
+        "204": { description: "Forgotten; a running sandbox stops the process within seconds" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2525,6 +2613,69 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/CertificateRefused" }
         default: { $ref: "#/components/responses/Error" }
+  /agent/services:
+    get:
+      tags: [agent]
+      security: [{ mtls: [] }]
+      summary: Long-poll for the services this pod is to keep running
+      description: |
+        Answers at once when the list differs from `known`. A runner that never asks is taken for one
+        of a release without services.
+      parameters:
+        - { name: known, in: query, schema: { type: string }, description: "`version` of the last answer" }
+        - { name: wait, in: query, schema: { type: string, default: 30s } }
+      responses:
+        "200":
+          description: Every service of the sandbox
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, services]
+                properties:
+                  version: { type: string }
+                  services:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, command, workdir, port, revision]
+                      properties:
+                        name: { type: string }
+                        command: { type: string }
+                        workdir: { type: string }
+                        port: { type: integer }
+                        revision: { type: integer, format: int64, description: "New with every change" }
+        "204": { description: "The list is still the one known" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/services/{name}/status:
+    post:
+      tags: [agent]
+      security: [{ mtls: [] }]
+      summary: Report what a service is doing
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, state]
+              properties:
+                revision: { type: integer, format: int64 }
+                state: { type: string, enum: [starting, running, failed] }
+                error: { type: string, description: "The last 1000 bytes are kept" }
+                restarts: { type: integer }
+                log: { type: string, description: "The last 32 KiB are kept" }
+      responses:
+        "204": { description: Recorded }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/CertificateRefused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "The service changed since `revision`, or a later pod reported", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        default: { $ref: "#/components/responses/Error" }
   /agent/fs/results:
     post:
       tags: [agent]
@@ -2793,7 +2944,7 @@ components:
         error: { type: string, description: Human-readable message }
         code:
           type: string
-          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken]
+          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, runner_outdated]
         request_id: { type: string }
         sync: { $ref: "#/components/schemas/GitSync", description: "Git check or sync errors: the record" }
         plan: { type: object, description: "invalid_plan of an apply: the plan with the problems per document" }
@@ -3360,6 +3511,20 @@ components:
         path: { type: string, example: spec.resources.cpu_limit }
         from: { description: "Absent when the field is added" }
         to: { description: "Absent when the field is removed" }
+    Service:
+      type: object
+      required: [name, command, workdir, port, state, restarts, created_at, updated_at]
+      properties:
+        name: { type: string }
+        command: { type: string }
+        workdir: { type: string, description: "Relative to the workspace, `.` its root" }
+        port: { type: integer }
+        state: { type: string, enum: [starting, running, failed, stopped], description: "`starting`: does not listen yet, or waits to be started again (`error` says why); `running`: its port listens; `failed`: given up after five failures in a row, or at once when starting again cannot help, `error` says why; `stopped`: the sandbox has no pod" }
+        error: { type: string }
+        restarts: { type: integer, description: "Since it was declared or the pod started" }
+        log: { type: string, description: "The end of its output, at most 32 KiB, known secrets masked; only of `GET /services/{name}`" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time, description: "The last change of the service itself" }
     Chat:
       type: object
       required: [id, sandbox_id, title, created_at]

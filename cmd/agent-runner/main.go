@@ -117,6 +117,7 @@ func (c *client) doHeader(ctx context.Context, method, path string, body []byte,
 }
 
 func main() {
+	supervisorMain()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	// The shutdown budget counts from the signal, whichever part of the way out looks first.
@@ -126,14 +127,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agent-runner:", err)
 		os.Exit(1)
 	}
+	_ = os.Setenv("SANDBOX_GATEWAY_BRIDGE", "http://"+gatewayBridgeAddr)
+	// The services end with the runner, at the same signal as the run in progress.
+	checkout, services := make(chan struct{}), make(chan struct{})
+	go func() { defer close(services); serveServices(ctx, c, checkout) }()
 	workspaceRepo.ensure(ctx) // a failure is said again in the next run, which tries once more
+	close(checkout)
 	go serveFiles(ctx, c, workspaceRoot())
 	// Harnesses that cannot present the client certificate reach the gateway through the
 	// bridge (bridge.go); its address is in their environment.
 	go serveGatewayBridge(ctx, certDir())
-	_ = os.Setenv("SANDBOX_GATEWAY_BRIDGE", "http://"+gatewayBridgeAddr)
 	fmt.Println("agent-runner: waiting for runs")
 	serveAndDrain(ctx, c)
+	<-services
 }
 
 // serveAndDrain serves runs until ctx ends, then waits for what is left of a harness's process

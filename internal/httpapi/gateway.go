@@ -51,6 +51,8 @@ func (g *Gateway) routes() *routeMux {
 	mux.HandleFunc("POST /agent/runs/{run}/finish", g.agent(g.finish))
 	mux.HandleFunc("GET /agent/fs/requests", g.agent(g.fsRequests))
 	mux.HandleFunc("POST /agent/fs/results", g.agent(g.fsResult))
+	mux.HandleFunc("GET /agent/services", g.agent(g.services))
+	mux.HandleFunc("POST /agent/services/{name}/status", g.agent(g.serviceReport))
 	mux.HandleFunc("POST /agent/blobs", g.agent(g.putBlob))
 	mux.HandleFunc("GET /agent/blobs/{name...}", g.agent(g.getBlob))
 	if g.MCP != nil {

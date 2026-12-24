@@ -57,6 +57,10 @@ var attempts = map[string][]attempt{
 	"POST /v1/sandboxes/{id}/chats":                 {{"/v1/sandboxes/{sb}/chats", map[string]any{"title": "x"}, 403}},
 	"GET /v1/sandboxes/{id}/chats":                  {{"/v1/sandboxes/{sb}/chats", nil, 403}},
 	"PATCH /v1/sandboxes/{id}/chats/{chat}":         {{"/v1/sandboxes/{sb}/chats/main", map[string]any{"title": "x"}, 403}},
+	"GET /v1/sandboxes/{id}/services":               {{"/v1/sandboxes/{sb}/services", nil, 403}, {"/v1/sandboxes/{own}/services", nil, 200}},
+	"GET /v1/sandboxes/{id}/services/{name}":        {{"/v1/sandboxes/{sb}/services/web", nil, 403}, {"/v1/sandboxes/{own}/services/web", nil, 404}},
+	"PUT /v1/sandboxes/{id}/services/{name}":        {{"/v1/sandboxes/{sb}/services/web", map[string]any{"command": "x", "port": 3000}, 403}},
+	"DELETE /v1/sandboxes/{id}/services/{name}":     {{"/v1/sandboxes/{sb}/services/web", nil, 403}, {"/v1/sandboxes/{own}/services/web", nil, 404}},
 	"GET /v1/sandboxes/{id}/messages":               {{"/v1/sandboxes/{sb}/messages", nil, 403}},
 	"GET /v1/sandboxes/{id}/messages/stream":        {{"/v1/sandboxes/{sb}/messages/stream", nil, 403}},
 	"POST /v1/sandboxes/{id}/messages/close":        {{"/v1/sandboxes/{sb}/messages/close", nil, 403}},
@@ -177,6 +181,7 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	waitRunning(t, api, alice, sb.ID)
 	waitRunning(t, api, bob, own.ID)
 	do(alice, "PUT", "/v1/sandboxes/"+sb.ID+"/preview", map[string]any{"port": 3000, "access": "members"}, 200, nil)
+	do(alice, "PUT", "/v1/sandboxes/"+sb.ID+"/services/web", map[string]any{"command": "echo " + mark, "port": 3000}, 201, nil)
 	do(alice, "POST", "/v1/sandboxes/"+sb.ID+"/runs", map[string]any{"task": mark}, 202, &run)
 	do(alice, "PUT", "/v1/credentials/tok", map[string]any{"value": mark}, 201, nil)
 	do(alice, "POST", "/v1/oauth-credentials/sub/login", map[string]any{"provider": "chatgpt"}, 201, nil)
@@ -211,7 +216,7 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	names := strings.NewReplacer("{sb}", sb.ID, "{own}", own.ID, "{run}", run.ID, "{key}", aliceKey.ID, "{apply}", applied.ID, "{blob}", blob)
 	state := func() string {
 		var out strings.Builder
-		for _, path := range []string{"/v1/policies", "/v1/sandboxes/{sb}/runs/{run}", "/v1/sandboxes/{sb}/messages", "/v1/sandboxes/{sb}/events?stream=false", "/v1/usage?group_by=run",
+		for _, path := range []string{"/v1/policies", "/v1/sandboxes/{sb}/runs/{run}", "/v1/sandboxes/{sb}/messages", "/v1/sandboxes/{sb}/services/web", "/v1/sandboxes/{sb}/events?stream=false", "/v1/usage?group_by=run",
 			"/v1/credentials", "/v1/oauth-credentials", "/v1/agents", "/v1/environments", "/v1/connections", "/v1/bindings", "/v1/gitrepos", "/v1/citrusts", "/v1/tenants/alice/settings", "/v1/applies"} {
 			var v any
 			do(alice, "GET", names.Replace(path), nil, 200, &v)
@@ -297,13 +302,15 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	cert := map[string]string{identity.HeaderCertDER: base64.StdEncoding.EncodeToString(block.Bytes),
 		"X-Forwarded-Host": "api.anthropic.com", "X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/v1/messages"}
 	agent := map[string]attempt{
-		"GET /agent/runs/next":           {"/agent/runs/next?wait=10ms", nil, 204},
-		"POST /agent/runs/{run}/events":  {"/agent/runs/{run}/events", "x\n", 404},
-		"POST /agent/runs/{run}/partial": {"/agent/runs/{run}/partial", `{"message_key":"a-1","kind":"message","offset":0,"text":"x"}`, 404},
-		"GET /agent/runs/{run}/input":    {"/agent/runs/{run}/input?wait=10ms", nil, 404},
-		"POST /agent/runs/{run}/finish":  {"/agent/runs/{run}/finish", `{"exit_code":0}`, 404},
-		"POST /agent/fs/results":         {"/agent/fs/results", `{"request":"r1","ok":true,"blob":"{blob}"}`, 403},
-		"GET /agent/blobs/{name...}":     {"/agent/blobs/{blob}", nil, 404},
+		"GET /agent/runs/next":               {"/agent/runs/next?wait=10ms", nil, 204},
+		"POST /agent/runs/{run}/events":      {"/agent/runs/{run}/events", "x\n", 404},
+		"POST /agent/runs/{run}/partial":     {"/agent/runs/{run}/partial", `{"message_key":"a-1","kind":"message","offset":0,"text":"x"}`, 404},
+		"GET /agent/runs/{run}/input":        {"/agent/runs/{run}/input?wait=10ms", nil, 404},
+		"POST /agent/runs/{run}/finish":      {"/agent/runs/{run}/finish", `{"exit_code":0}`, 404},
+		"POST /agent/fs/results":             {"/agent/fs/results", `{"request":"r1","ok":true,"blob":"{blob}"}`, 403},
+		"GET /agent/services":                {"/agent/services?wait=10ms", nil, 200},
+		"POST /agent/services/{name}/status": {"/agent/services/web/status", `{"revision":1,"state":"failed"}`, 404},
+		"GET /agent/blobs/{name...}":         {"/agent/blobs/{blob}", nil, 404},
 		// Allowed by the policy, and the only credential the operator holds is alice's.
 		"GET /authz":  {"/authz", nil, 502},
 		"POST /authz": {"/authz", nil, 502},
