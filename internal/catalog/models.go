@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"agent-sandbox/internal/model"
@@ -15,10 +16,10 @@ import (
 
 // AllowedModels are the models that may be asked for in the sandbox besides its own: those the
 // latest revision of its environment allows (a pinned reference included: a model taken off the list
-// is off it everywhere). The list the sandbox was created with holds when that revision is of
-// another harness, model or set of variables than the sandbox runs with, or the environment is
-// deleted: what it allows says nothing of this sandbox then. A failed read is an error, never the
-// old list.
+// is off it everywhere). When that revision is of another harness, model or set of variables than the
+// sandbox runs with, what it adds may not work here, but what it takes off is taken off: of the list
+// the sandbox was created with, the models the revision still has. That list holds as it is when the
+// environment is deleted. A failed read is an error, never the old list.
 func (s *Service) AllowedModels(ctx context.Context, sb *model.Sandbox) ([]string, error) {
 	l := sb.Launch
 	if l == nil || sb.EnvironmentRef == "" {
@@ -46,10 +47,16 @@ func (s *Service) AllowedModels(ctx context.Context, sb *model.Sandbox) ([]strin
 		return nil, fmt.Errorf("environment %s: %w", sb.EnvironmentRef, err)
 	}
 	now := es.launch()
-	if !sameHarness(*l, now) {
-		return allowedOf(l), nil
+	if sameHarness(*l, now) {
+		return now.AllowedModels, nil
 	}
-	return now.AllowedModels, nil
+	var both []string
+	for _, m := range l.AllowedModels {
+		if m == now.Model || slices.Contains(now.AllowedModels, m) {
+			both = append(both, m)
+		}
+	}
+	return both, nil
 }
 
 func allowedOf(l *model.Launch) []string {

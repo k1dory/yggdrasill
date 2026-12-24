@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,17 @@ func allowing(models ...string) string {
 
 func newProfiled(t *testing.T, owner, ref string, models ...string) *profiled {
 	t.Helper()
-	s, _ := configStack(t) // wired as in sandboxd
+	return newProfiledOn(t, nil, owner, ref, models...)
+}
+
+// newProfiledOn is newProfiled on another store than memory.
+func newProfiledOn(t *testing.T, st store.Store, owner, ref string, models ...string) *profiled {
+	t.Helper()
+	s := newStack(t)
+	if st != nil {
+		s.orch.Store, s.reg.Store = st, st
+	}
+	configStackOn(t, s) // wired as in sandboxd
 	p := &profiled{s: s}
 	p.profile(t, owner, allowing(models...))
 	if code, _ := putDoc(t, p.s.platform.URL, owner, "agents", "coder", `{"spec":{"policy":"backend-dev","environment":"coder@1"}}`); code != 201 {
@@ -128,20 +139,38 @@ func TestSandboxWithoutAListGetsTheOneOfItsProfile(t *testing.T) {
 	p.offers(t, "small", "new")
 }
 
-func TestStoredListHoldsWhenTheProfileIsAnotherOne(t *testing.T) {
+// A profile that changed otherwise adds nothing to an existing sandbox and still takes models off.
+func TestChangedProfileOnlyTakesModelsOff(t *testing.T) {
 	for name, spec := range map[string]string{
-		"harness":         `"harness":{"command":"other acp","input":"acp"},"model":{"name":"small","allowed":["new"]}`,
-		"harness setting": `"harness":{"command":"agent acp","input":"acp","mode":"plan"},"model":{"name":"small","allowed":["new"]}`,
-		"model":           acpHarness + `,"model":{"name":"new","allowed":["other"]}`,
-		"model variables": acpHarness + `,"model":{"name":"small","allowed":["new"],"env":{"ANTHROPIC_BASE_URL":"https://x.example.com"}}`,
-		"variables":       acpHarness + `,"model":{"name":"small","allowed":["new"]},"env":{"A":"b"}`,
+		"harness":         `"harness":{"command":"other acp","input":"acp"},"model":{"name":"small","allowed":[%s]}`,
+		"harness setting": `"harness":{"command":"agent acp","input":"acp","mode":"plan"},"model":{"name":"small","allowed":[%s]}`,
+		"model":           acpHarness + `,"model":{"name":"other","allowed":[%s]}`,
+		"model variables": acpHarness + `,"model":{"name":"small","allowed":[%s],"env":{"ANTHROPIC_BASE_URL":"https://x.example.com"}}`,
+		"variables":       acpHarness + `,"model":{"name":"small","allowed":[%s]},"env":{"A":"b"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newProfiled(t, "alice-tok", "coder", "big")
-			p.profile(t, "alice-tok", spec)
+			p.profile(t, "alice-tok", fmt.Sprintf(spec, `"new","big"`))
 			p.offers(t, "small", "big")
+			p.profile(t, "alice-tok", fmt.Sprintf(spec, `"new"`))
+			p.offers(t, "small") // nothing in common: the sandbox's own model stays
+			if got := p.do(t, "POST", "/messages", map[string]string{"text": "x", "model": "big"}, 400); !strings.Contains(got, "allows: small") {
+				t.Fatalf("revoked: %s", got)
+			}
+			p.do(t, "POST", "/messages", map[string]string{"text": "x", "model": "small"}, 202)
 		})
 	}
+	t.Run("the other model is the profile's own now", func(t *testing.T) {
+		p := newProfiled(t, "alice-tok", "coder", "big")
+		p.profile(t, "alice-tok", acpHarness+`,"model":{"name":"big","allowed":["new"]}`)
+		p.offers(t, "small", "big")
+	})
+	t.Run("no stored list", func(t *testing.T) {
+		p := newProfiled(t, "alice-tok", "coder", "big")
+		p.launch(t, func(l *model.Launch) { l.AllowedModels = nil })
+		p.profile(t, "alice-tok", `"harness":{"command":"other acp","input":"acp"},"model":{"name":"small","allowed":["big"]}`)
+		p.offers(t, "small")
+	})
 	t.Run("deleted", func(t *testing.T) {
 		p := newProfiled(t, "alice-tok", "coder", "big")
 		p.profile(t, "alice-tok", allowing("new"))
@@ -155,7 +184,18 @@ func TestStoredListHoldsWhenTheProfileIsAnotherOne(t *testing.T) {
 // The turn in progress goes on; the run waiting for the revoked model is refused where the person
 // reads it, and what waits behind it starts.
 func TestRevokedModelRunningAndQueued(t *testing.T) {
-	p := newProfiled(t, "alice-tok", "coder", "big")
+	for name, r := range map[string]struct{ spec, left string }{
+		"alone":          {allowing("new"), "it allows: small, new"},
+		"with a harness": {`"harness":{"command":"other acp","input":"acp"},"model":{"name":"small","allowed":["new"]}`, "it allows: small"},
+	} {
+		t.Run(name+"/memory", func(t *testing.T) { revokeWhileRunningAndQueued(t, nil, r.spec, r.left) })
+		t.Run(name+"/postgres", func(t *testing.T) { revokeWhileRunningAndQueued(t, reviewPostgres(t), r.spec, r.left) })
+	}
+}
+
+func revokeWhileRunningAndQueued(t *testing.T, st store.Store, revocation, left string) {
+	t.Helper()
+	p := newProfiledOn(t, st, "alice-tok", "coder", "big")
 	running := p.say(t, "one", "big")
 	if r, err := p.claim(t); err != nil || r.ID != running || r.RequestedModel != "big" {
 		t.Fatalf("claim: %+v %v", r, err)
@@ -165,7 +205,7 @@ func TestRevokedModelRunningAndQueued(t *testing.T) {
 	_ = json.Unmarshal([]byte(p.do(t, "POST", "/runs", map[string]string{"task": "three"}, 202)), &after)
 	p.do(t, "POST", "/runs/"+running+"/input", map[string]string{"text": "more"}, 204)
 
-	p.profile(t, "alice-tok", allowing("new"))
+	p.profile(t, "alice-tok", revocation)
 	p.do(t, "POST", "/messages", map[string]string{"text": "x", "model": "big"}, 400)
 	p.do(t, "POST", "/runs/"+running+"/input", map[string]string{"text": "more"}, 400)
 	if r, err := p.s.orch.Store.GetRun(t.Context(), running); err != nil || r.Status != model.RunRunning {
@@ -195,7 +235,7 @@ func TestRevokedModelRunningAndQueued(t *testing.T) {
 	var msgs []model.Message
 	_ = json.Unmarshal([]byte(p.do(t, "GET", "/messages", nil, 200)), &msgs)
 	if !slices.ContainsFunc(msgs, func(m model.Message) bool {
-		return m.RunID == queued.ID && m.Role == model.RoleSystem && strings.Contains(string(m.Data), `"refused"`) && strings.Contains(m.Text, "small, new")
+		return m.RunID == queued.ID && m.Role == model.RoleSystem && strings.Contains(string(m.Data), `"refused"`) && strings.Contains(m.Text, left)
 	}) {
 		t.Fatalf("the conversation says nothing: %+v", msgs)
 	}

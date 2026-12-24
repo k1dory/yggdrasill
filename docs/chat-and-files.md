@@ -238,10 +238,11 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   how a sandbox gets a new model. A model taken off the list is refused from the next message on (400
   with the models that are left, also for `POST /runs/{run}/input` to a run on it); a run queued for
   it is not started and the conversation gets the `refused` turn; a turn in progress goes on, and so
-  does what its open conversation accepted before. Only `model.allowed` travels: a revision that
-  changes anything in `harness`, `model.name`, `model.env` or `env` is for new sandboxes, and
-  existing ones keep the list they were created with, as they do when the profile is deleted. So
-  publish a revocation without other changes; for good, close the model in the policy.
+  does what its open conversation accepted before. Only `model.allowed` travels. A revision that
+  also changes `harness`, `model.name`, `model.env` or `env` adds no model to existing sandboxes, as it
+  may not work with the harness they run, but still takes models off: they keep, of the list they were
+  created with, what the revision still has as `name` or in `allowed`. The sandbox's own model stays in
+  any case; to close that one, change the policy. When the profile is deleted the list of creation holds.
 - **Authentication.** An agent that refuses `session/new` with "Authentication required" names
   its methods in `initialize` (`authMethods`); `auth_method` makes the runner `authenticate`
   with one of them before the session (codex-acp: `api-key`, with the key in the environment).

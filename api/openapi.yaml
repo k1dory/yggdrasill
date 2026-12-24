@@ -609,8 +609,9 @@ paths:
       description: |
         The sandbox's model and the others the latest revision of its profile allows
         (`spec.model.allowed`), exactly what `model` of a message or a run is checked against. When
-        that revision has another harness, model or variables than the sandbox runs with, or the
-        profile is deleted: the list the sandbox was created with. Empty when the profile names no
+        that revision has another harness, model or variables than the sandbox runs with: of the
+        list the sandbox was created with, the models the revision still has. When the profile is
+        deleted: that list. The sandbox's own model is always there. Empty when the profile names no
         model: the harness's own configuration decides. 5xx when the profile cannot be read.
       responses:
         "200":
