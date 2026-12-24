@@ -2195,6 +2195,7 @@ paths:
       parameters:
         - { name: X-Batch-Id, in: header, schema: { type: string, maxLength: 100 } }
         - { $ref: "#/components/parameters/RunAttempt" }
+        - { $ref: "#/components/parameters/RunInputTaken" }
       requestBody:
         content:
           text/plain:
@@ -2233,7 +2234,9 @@ paths:
       parameters:
         - { name: after, in: query, schema: { type: integer, format: int64 } }
         - { name: queued, in: query, schema: { type: integer, enum: [0, 1] }, description: "Whether the runner knows of a queued run. Absent: it is not told." }
+        - { name: watch, in: query, schema: { type: integer, enum: [1] }, description: "Return `run.cancel` only: the harness is given no messages now, and none counts as handed to the runner." }
         - { $ref: "#/components/parameters/RunAttempt" }
+        - { $ref: "#/components/parameters/RunInputTaken" }
         - { name: wait, in: query, schema: { type: string, default: 30s } }
       responses:
         "200":
@@ -2262,9 +2265,12 @@ paths:
         changes. Each of these answers 204. The new status and `run.finished` are one write.
 
         With `X-Run-Last-Input`, the `input` events of the run after that id, which its harness never
-        took, become the next run (`mode: message`, `resume_of` this run) in the same write.
+        took, become the next run (`mode: message`, `resume_of` this run) in the same write. After a
+        non-zero exit code the events between `X-Run-Input-Taken` and it are named in the conversation
+        as unconfirmed (`acp.undelivered`).
       parameters:
         - { $ref: "#/components/parameters/RunAttempt" }
+        - { $ref: "#/components/parameters/RunInputTaken" }
         - { name: X-Run-Last-Input, in: header, schema: { type: integer, format: int64, minimum: 0 }, description: "The id of the last `input` event the harness took, 0 for none. Absent (a runner of an older release): what it took is not known and nothing is queued." }
       requestBody:
         content:
@@ -2482,6 +2488,11 @@ components:
       in: header
       schema: { type: integer, minimum: 1 }
       description: "The `attempt` of the run as `/agent/runs/next` handed it out. Absent: any attempt (a runner of an older release)."
+    RunInputTaken:
+      name: X-Run-Input-Taken
+      in: header
+      schema: { type: integer, format: int64, minimum: 0 }
+      description: "The id of the last `input` event the harness certainly took, 0 for none. Should the pod go away, messages never handed to the runner become the next run, and those handed out past this one are named in the conversation (`acp.undelivered`). Absent (a runner of an older release): which were taken is not known, and the conversation says so."
     idempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3136,7 +3147,7 @@ components:
         role: { type: string, enum: [user, assistant, tool, system, request, resolved, commands, log], description: "request: the agent asks the person something (answer: POST /requests/{request_id}); resolved: how a request was answered; commands: the slash commands the agent offers now" }
         text: { type: string }
         at: { type: string, format: date-time }
-        data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued; docs/chat-and-files.md" }
+        data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued, or acp.undelivered {outcome, messages, text}: turns (their ids) the agent did not get (unprocessed) or may not have (unconfirmed); docs/chat-and-files.md" }
     FSRequest:
       type: object
       description: A file operation asked of the pod (the data of an fs.request event)

@@ -31,6 +31,9 @@ const (
 	// previous_session_id, session_id, text: the session the run was to continue could not be
 	// continued; the agent goes on without what was said in it. Written for every kind of harness.
 	ACPSessionReset = "acp.session_reset"
+	// outcome, messages, text: messages the run accepted and its agent did not take (unprocessed),
+	// or may not have (unconfirmed). Written by the control plane, for every kind of harness.
+	ACPUndelivered = "acp.undelivered"
 	// What the agent asks a person, and the agent's commands.
 	ACPRequest  = "acp.request"          // request: what the agent asks (a permission, a form, a link) and waits for
 	ACPResolved = "acp.request_resolved" // request_id, outcome, by: how a request was answered
@@ -73,6 +76,8 @@ type ACPLine struct {
 	Commands []ACPCommand `json:"commands,omitempty"`
 	// Session reset: the session that could not be continued.
 	PreviousSessionID string `json:"previous_session_id,omitempty"`
+	// Undelivered: the messages, as the ids of their events (the ids of the conversation's turns).
+	Messages []int64 `json:"messages,omitempty"`
 }
 
 // ACPCommand is one slash command an agent offers.
@@ -109,6 +114,18 @@ type ACPDiff struct {
 func SessionReset(previous, session string) ACPLine {
 	return ACPLine{Type: ACPSessionReset, PreviousSessionID: previous, SessionID: session,
 		Text: "The agent could not continue the earlier session and started a new one: it does not remember what was said before this message."}
+}
+
+// Outcomes of an undelivered line.
+const (
+	Unprocessed = "unprocessed" // the agent never got the messages, and will not
+	Unconfirmed = "unconfirmed" // the agent may or may not have got them
+)
+
+// Undelivered is the line that names messages of a run its agent did not (outcome Unprocessed) or
+// may not (Unconfirmed) have taken; messages is empty when it is not known which.
+func Undelivered(outcome, text string, messages []int64) ACPLine {
+	return ACPLine{Type: ACPUndelivered, Outcome: outcome, Text: text, Messages: messages}
 }
 
 // String renders the line as the runner writes it.
