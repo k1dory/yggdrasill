@@ -27,6 +27,9 @@ import (
 //	POST /v1/sandboxes/{id}/messages/close    end the open conversation (the run finishes)
 //	POST /v1/sandboxes/{id}/requests/{rid}    answer what the agent asks (a permission, a question)
 //	GET  /v1/sandboxes/{id}/models            the models a message or a run may ask for
+//	POST /v1/sandboxes/{id}/chats             open another conversation (messages, runs: chat)
+//	GET  /v1/sandboxes/{id}/chats             the conversations, the main one first
+//	PATCH /v1/sandboxes/{id}/chats/{chat}     rename one
 //	GET  /v1/sandboxes/{id}/files?path=&depth= list the workspace
 //	GET  /v1/sandboxes/{id}/files/content?path= read a file
 //	PUT  /v1/sandboxes/{id}/files/content?path= write a file (the body)
@@ -36,6 +39,9 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /v1/sandboxes/{id}/messages/stream", p.auth(p.streamMessages))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/messages/close", p.auth(p.closeConversation))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/models", p.auth(p.listModels))
+	mux.HandleFunc("POST /v1/sandboxes/{id}/chats", p.auth(p.idempotent(p.createChat)))
+	mux.HandleFunc("GET /v1/sandboxes/{id}/chats", p.auth(p.listChats))
+	mux.HandleFunc("PATCH /v1/sandboxes/{id}/chats/{chat}", p.auth(p.renameChat))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/requests/{request_id}", p.auth(p.idempotent(p.replyRequest)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files", p.auth(p.listFiles))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files/content", p.auth(p.readFile))
@@ -50,6 +56,8 @@ type MessageRequest struct {
 	Attachments []string `json:"attachments,omitempty"`
 	// Model is one of GET /models; absent: the profile's own.
 	Model string `json:"model,omitempty"`
+	// Chat is one of GET /chats; absent: the main one.
+	Chat string `json:"chat,omitempty"`
 }
 
 // MessageResponse says which run carries the message and how it got there.
@@ -86,9 +94,14 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 			writeBodyErr(w, err)
 			return
 		}
-		req.Text, req.Model = r.FormValue("text"), r.FormValue("model")
-		if err := orchestrator.CheckModel(sb, req.Model); err != nil {
-			writeOrchErr(w, err) // before anything is written to the workspace
+		req.Text, req.Model, req.Chat = r.FormValue("text"), r.FormValue("model"), r.FormValue("chat")
+		// Before anything is written to the workspace.
+		err := orchestrator.CheckModel(sb, req.Model)
+		if err == nil {
+			_, err = p.Orch.ChatKey(r.Context(), id, req.Chat)
+		}
+		if err != nil {
+			writeOrchErr(w, err)
 			return
 		}
 		files := r.MultipartForm.File["file"]
@@ -143,7 +156,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Under an Idempotency-Key, Say delivers the message once for every attempt: a later one
 	// gets the earlier one's delivery (see Orchestrator.Say).
-	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, req.Model)
+	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model})
 	if err != nil {
 		writeOrchErr(w, err)
 		return
@@ -157,6 +170,75 @@ func (p *Platform) listModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, orchestrator.Models(sb))
+}
+
+func (p *Platform) createChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := p.sandbox(w, r); !ok {
+		return
+	}
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeBodyErr(w, err)
+		return
+	}
+	c, err := p.Orch.CreateChat(r.Context(), r.PathValue("id"), req.Title)
+	if err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (p *Platform) listChats(w http.ResponseWriter, r *http.Request) {
+	sb, ok := p.sandbox(w, r)
+	if !ok {
+		return
+	}
+	chats, err := p.Orch.Chats(r.Context(), sb)
+	if err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, chats)
+}
+
+func (p *Platform) renameChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := p.sandbox(w, r); !ok {
+		return
+	}
+	var req struct {
+		Title *string `json:"title"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeBodyErr(w, err)
+		return
+	}
+	if req.Title == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("title is required"))
+		return
+	}
+	c, err := p.Orch.RenameChat(r.Context(), r.PathValue("id"), r.PathValue("chat"), *req.Title)
+	if err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// chatParam reads ?chat: nil without it (every chat), else the chat as runs and events keep it. A
+// chat the sandbox does not have is answered here (ok false).
+func (p *Platform) chatParam(w http.ResponseWriter, r *http.Request, q *query) (chat *string, ok bool) {
+	if !q.has("chat") {
+		return nil, true
+	}
+	key, err := p.Orch.ChatKey(r.Context(), r.PathValue("id"), q.str("chat"))
+	if err != nil {
+		writeOrchErr(w, err)
+		return nil, false
+	}
+	return &key, true
 }
 
 // conversationView reads what a reader of the conversation asks for: ?raw and ?tools=full.
@@ -180,6 +262,10 @@ func (p *Platform) listMessages(w http.ResponseWriter, r *http.Request) {
 	after, limit, view := q.int64("after", 0), q.limit(500, 5000), conversationView(q)
 	if q.err != nil {
 		writeErr(w, http.StatusBadRequest, q.err)
+		return
+	}
+	var ok bool
+	if view.Chat, ok = p.chatParam(w, r, q); !ok {
 		return
 	}
 	msgs, next, err := p.Orch.Conversation(r.Context(), r.PathValue("id"), after, limit, view)
@@ -212,6 +298,10 @@ func (p *Platform) streamMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, q.err)
 		return
 	}
+	var ok bool
+	if view.Chat, ok = p.chatParam(w, r, q); !ok {
+		return
+	}
 	types := []string{model.EventRunQueued, model.EventInput, model.EventRunOutput, model.EventRunDone}
 	if partial {
 		types = append(types, model.EventRunPartial)
@@ -223,7 +313,7 @@ func (p *Platform) streamMessages(w http.ResponseWriter, r *http.Request) {
 		var draft *store.RunPartial
 		if partial {
 			var err error
-			if draft, err = p.Orch.Store.RunPartialOf(ctx, id); err != nil {
+			if draft, err = p.Orch.Draft(ctx, id, view.Chat); err != nil {
 				return nil, after, err
 			}
 		}
@@ -247,8 +337,12 @@ func (p *Platform) closeConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	chat, ok := p.chatParam(w, r, &query{r: r})
+	if !ok {
+		return
+	}
 	run, err := p.Orch.Store.RunningRun(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && chat != nil && run.ChatID != *chat {
 		writeErr(w, http.StatusConflict, errors.New("no conversation is open"))
 		return
 	}

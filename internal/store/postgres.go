@@ -631,7 +631,7 @@ func (p *Postgres) DeleteSandbox(ctx context.Context, id string) error {
 const runCols = `id, sandbox_id, tenant, slug, task, status, exit_code, created_at, started_at, finished_at,
 	model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns,
 	agent_version, resume_of, session, agent_ref, agent_revision, environment_ref, environment_revision, mode,
-	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model`
+	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model, chat_id`
 
 func scanRun(row pgx.Row) (*model.Run, error) {
 	var r model.Run
@@ -639,7 +639,7 @@ func scanRun(row pgx.Row) (*model.Run, error) {
 	err := row.Scan(&r.ID, &r.SandboxID, &r.Tenant, &r.Slug, &r.Task, &r.Status, &r.ExitCode, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&u.Model, &u.InputTokens, &u.OutputTokens, &u.CacheRead, &u.CacheWrite, &u.CostUSD, &u.Turns,
 		&r.AgentVersion, &r.ResumeOf, &r.Session, &r.AgentRef, &r.AgentRevision, &r.EnvironmentRef, &r.EnvironmentRevision, &r.Mode,
-		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel)
+		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel, &r.ChatID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -655,11 +655,11 @@ func (p *Postgres) CreateRun(ctx context.Context, r *model.Run) error {
 
 func createRunIn(ctx context.Context, db pgExec, r *model.Run) error {
 	u := r.Usage
-	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)`,
+	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)`,
 		r.ID, r.SandboxID, r.Tenant, r.Slug, r.Task, r.Status, r.ExitCode, r.CreatedAt, r.StartedAt, r.FinishedAt,
 		u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns,
 		r.AgentVersion, r.ResumeOf, r.Session, r.AgentRef, r.AgentRevision, r.EnvironmentRef, r.EnvironmentRevision, r.Mode,
-		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel)
+		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel, r.ChatID)
 	if uniqueViolation(err) {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
@@ -814,7 +814,7 @@ func (p *Postgres) ListEvents(ctx context.Context, sandboxID string, afterID int
 	return p.queryEvents(ctx, `SELECT `+eventCols+` FROM events WHERE sandbox_id=$1 AND id>$2 ORDER BY id LIMIT $3`, sandboxID, afterID, limit)
 }
 
-const eventCols = `id, sandbox_id, tenant, slug, run_id, type, data, at, model`
+const eventCols = `id, sandbox_id, tenant, slug, run_id, type, data, at, model, chat_id`
 
 func (p *Postgres) queryEvents(ctx context.Context, q string, args ...any) ([]*model.Event, error) {
 	rows, err := p.pool.Query(ctx, q, args...)
@@ -825,7 +825,7 @@ func (p *Postgres) queryEvents(ctx context.Context, q string, args ...any) ([]*m
 	var out []*model.Event
 	for rows.Next() {
 		var e model.Event
-		if err := rows.Scan(&e.ID, &e.SandboxID, &e.Tenant, &e.Slug, &e.RunID, &e.Type, &e.Data, &e.At, &e.Model); err != nil {
+		if err := rows.Scan(&e.ID, &e.SandboxID, &e.Tenant, &e.Slug, &e.RunID, &e.Type, &e.Data, &e.At, &e.Model, &e.ChatID); err != nil {
 			return nil, err
 		}
 		out = append(out, &e)
@@ -849,6 +849,9 @@ func (f Filter) where(idCol, timeCol string, events bool) (string, []any) {
 	}
 	if f.SandboxID != "" {
 		add("sandbox_id=$%d", f.SandboxID)
+	}
+	if f.Chat != nil {
+		add("chat_id=$%d", *f.Chat)
 	}
 	if f.RunID != "" {
 		if events {

@@ -113,6 +113,25 @@ answers and the run records.
 Forced rollouts keep working on the same mechanism: the interrupted run is re-queued with
 `mode: resume` and the harness is told to continue where it left off.
 
+### Several chats in one sandbox
+
+A sandbox has one conversation, `main`, and any number of others beside it: `POST /v1/sandboxes/{id}/chats`
+opens one, `chat` in `POST /messages` and `/runs` addresses it, `?chat=` on `GET /messages`,
+`/messages/stream` and `/runs` reads it. Without `chat` a message goes to `main` and a read shows
+every chat, each turn with its `chat_id` (absent for `main`).
+
+- **Context.** Each chat has its own agent session; the agent is told nothing of the other chats.
+  Messages carried over from an ended run, drafts and cancelled runs stay in their chat. The
+  workspace is one: files, and whatever the agent keeps in its home directory, are shared.
+- **Order.** The sandbox runs one run at a time, in the order they were queued. While another chat
+  has a run waiting, the chat in progress takes no more messages: they become its next run, behind
+  the waiting one (`delivery: resumed`), its run ends after its turn, and `POST /runs/{run}/input` is
+  refused with 409. So a chat waits at most for what the others had said before it, never for a chat
+  that goes on talking. A turn is not interrupted: a long one, or one that waits for a person
+  (`ask_timeout`), holds the queue until it ends.
+- **Upgrade.** Open chats once every replica of the control plane runs this release: an older one
+  refuses `chat` and takes every run for one conversation. Runners of older releases work as they are.
+
 ### ACP harnesses
 
 `input: acp` makes the profile's command an [Agent Client Protocol](https://agentclientprotocol.com)

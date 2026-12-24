@@ -380,6 +380,8 @@ type Run struct {
 	Usage     Usage     `json:"usage"`
 	// UsageByModel is Usage split by model, when the run used more than one (AddUsage).
 	UsageByModel []Usage `json:"usage_by_model,omitempty"`
+	// ChatID is the chat the run is part of; "": the sandbox's main one.
+	ChatID string `json:"chat_id,omitempty"`
 	// RequestedModel is the model the run was asked to start on; "": the profile's.
 	RequestedModel string `json:"requested_model,omitempty"`
 	// AgentVersion is the agent image that executed the run (set when the run is claimed), and
@@ -467,6 +469,8 @@ type Message struct {
 	// MessageKey is the key under which the text of an assistant turn was streamed while it was
 	// written (MessagePartial): the turn replaces that draft.
 	MessageKey string `json:"message_key,omitempty"`
+	// ChatID is the chat the turn is part of; "": the main one.
+	ChatID string `json:"chat_id,omitempty"`
 	// Model is the model a user turn asked for ("": the profile's).
 	Model string `json:"model,omitempty"`
 }
@@ -691,6 +695,15 @@ func (r *Run) Seconds(now time.Time) float64 {
 	return end.Sub(*r.StartedAt).Seconds()
 }
 
+// Chat is one conversation of a sandbox. Its agent's session, messages and runs are its own; the
+// workspace is the sandbox's.
+type Chat struct {
+	ID        string    `json:"id"` // "main": the one every sandbox has
+	SandboxID string    `json:"sandbox_id"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // Event is one line of the sandbox event stream (agent output, status changes, egress).
 // Tenant and slug are denormalised so a tenant-wide trace is one indexed query.
 type Event struct {
@@ -702,7 +715,8 @@ type Event struct {
 	Type      string    `json:"type"`
 	Data      string    `json:"data,omitempty"`
 	At        time.Time `json:"at"`
-	Model     string    `json:"model,omitempty"` // input: the model the message asked for; "": the profile's
+	Model     string    `json:"model,omitempty"`   // input: the model the message asked for; "": the profile's
+	ChatID    string    `json:"chat_id,omitempty"` // its run's chat; "": the main one, or an event of no run
 }
 
 // Egress is the payload of an egress.* event: one request the agent made through the gateway.
