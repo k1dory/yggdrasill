@@ -442,6 +442,7 @@ func (m *Memory) SandboxByPreviewHost(_ context.Context, host string) (*model.Sa
 func cloneRun(r *model.Run) *model.Run {
 	c := *r
 	c.StartedAt, c.FinishedAt, c.ErasedAt = cloneTime(r.StartedAt), cloneTime(r.FinishedAt), cloneTime(r.ErasedAt)
+	c.Settings = r.Settings.Clone()
 	return &c
 }
 
@@ -564,6 +565,9 @@ func (m *Memory) ClaimRun(_ context.Context, runID string, startedAt time.Time, 
 	}
 	if r.Status != model.RunQueued {
 		return nil, ErrConflict
+	}
+	if r.Settings != nil && !stamp.TakesSettings {
+		return nil, errTakesNoSettings
 	}
 	r.Status, r.StartedAt = model.RunRunning, &startedAt
 	r.Attempt, r.ClaimedBy, r.ClaimAcked = r.Attempt+1, stamp.Owner, false
@@ -2077,6 +2081,9 @@ func (m *Memory) ClaimRunFor(_ context.Context, sandboxID, runID string, started
 	}
 	if r.Status != model.RunQueued {
 		return nil, nil, ErrConflict
+	}
+	if r.Settings != nil && !stamp.TakesSettings {
+		return nil, nil, errTakesNoSettings
 	}
 	r.Status, r.StartedAt = model.RunRunning, &startedAt
 	r.Attempt, r.ClaimedBy, r.ClaimAcked = r.Attempt+1, stamp.Owner, false

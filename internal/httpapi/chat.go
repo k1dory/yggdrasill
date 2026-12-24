@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -62,6 +63,8 @@ type MessageRequest struct {
 	Model string `json:"model,omitempty"`
 	// Chat is one of GET /chats; absent: the main one.
 	Chat string `json:"chat,omitempty"`
+	// Instructions and Permissions hold for the run that carries the message.
+	model.TurnSettings
 }
 
 // MessageResponse says which run carries the message and how it got there.
@@ -99,8 +102,24 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Text, req.Model, req.Chat = r.FormValue("text"), r.FormValue("model"), r.FormValue("chat")
+		req.Instructions = r.FormValue("instructions")
+		if v := r.FormValue("permissions"); v != "" {
+			dec := json.NewDecoder(strings.NewReader(v))
+			dec.DisallowUnknownFields()
+			err := dec.Decode(&req.Permissions)
+			if err == nil && dec.More() {
+				err = errors.New("one JSON object is expected")
+			}
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("permissions: %w", err))
+				return
+			}
+		}
 		// Before anything is written to the workspace.
 		err := p.Orch.CheckModel(r.Context(), sb, req.Model)
+		if err == nil {
+			err = p.Orch.CheckSettings(sb, &req.TurnSettings)
+		}
 		if err == nil {
 			_, err = p.Orch.ChatKey(r.Context(), id, req.Chat)
 		}
@@ -160,7 +179,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Under an Idempotency-Key, Say delivers the message once for every attempt: a later one
 	// gets the earlier one's delivery (see Orchestrator.Say).
-	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model})
+	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model, Settings: &req.TurnSettings})
 	if err != nil {
 		writeOrchErr(w, err)
 		return

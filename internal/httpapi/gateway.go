@@ -131,6 +131,7 @@ func waitParam(r *http.Request) time.Duration {
 func (g *Gateway) nextRun(w http.ResponseWriter, r *http.Request, id *identity.Identity) {
 	run, err := g.Orch.NextRunOf(r.Context(), id.SandboxID, orchestrator.Runner{Owner: runOwner(id),
 		SwitchesModel: slices.Contains(r.Header.Values("X-Runner-Can"), "switch-model"),
+		TakesSettings: slices.Contains(r.Header.Values("X-Runner-Can"), "turn-settings"),
 		ErasesFiles:   slices.Contains(r.Header.Values("X-Runner-Can"), "erase-files")}, waitParam(r))
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, r.Context().Err()) && err != nil {
 		w.WriteHeader(http.StatusNoContent)

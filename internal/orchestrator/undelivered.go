@@ -194,7 +194,7 @@ func carryingOne(r *model.Run, id string, evs []*model.Event) *model.Run {
 		at = r.CreatedAt.Add(time.Millisecond) // the clocks of two replicas: the next run is the later one
 	}
 	return &model.Run{ID: id, SandboxID: r.SandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: joinMessages(texts),
-		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage, ChatID: r.ChatID, RequestedModel: evs[0].Model}
+		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage, ChatID: r.ChatID, RequestedModel: evs[0].Model, Settings: r.Settings.Clone()}
 }
 
 // joinMessages makes one message of several, their attached files listed together at its end,

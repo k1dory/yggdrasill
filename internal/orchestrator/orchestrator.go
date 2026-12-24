@@ -108,6 +108,8 @@ type Config struct {
 	// DefaultHarnessInput is the input mode of the deployment's default harness (kube.harness_input):
 	// a sandbox whose profile names no harness of its own runs it.
 	DefaultHarnessInput string
+	// DefaultHarnessCommand and DefaultHarnessPermissions are that harness's command and permissions.
+	DefaultHarnessCommand, DefaultHarnessPermissions string
 	// StopTimeout bounds a pod stop: the cluster calls a stop makes once it has moved the sandbox
 	// to stopping, and how long the reconciler lets a sandbox sit in stopping with its pod alive
 	// before it takes the stop over (the replica that began it died). 0 → 2m.
@@ -1036,8 +1038,8 @@ func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, 
 	if err != nil {
 		return nil, err
 	}
-	requested := ""
-	if to.Model != "" {
+	requested, settings := "", (*model.TurnSettings)(nil)
+	if to.Model != "" || to.Settings != nil {
 		sb, err := o.Store.GetSandbox(ctx, sandboxID)
 		if err != nil {
 			return nil, err
@@ -1045,8 +1047,11 @@ func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, 
 		if requested, err = o.requestedModel(ctx, sb, to.Model); err != nil {
 			return nil, err
 		}
+		if settings, err = o.turnSettings(sb, to.Settings); err != nil {
+			return nil, err
+		}
 	}
-	return o.queueRun(ctx, sandboxID, &model.Run{Task: task, ChatID: chat, RequestedModel: requested})
+	return o.queueRun(ctx, sandboxID, &model.Run{Task: task, ChatID: chat, RequestedModel: requested, Settings: settings})
 }
 
 func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.Run) (*model.Run, error) {
@@ -1196,7 +1201,7 @@ func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID string, runner 
 		// changes never touch it.
 		r, reclaimed, err := o.claim(ctx, sandboxID, store.RunStamp{
 			AgentVersion: sb.AgentVersion, AgentRef: sb.AgentRef, AgentRevision: sb.AgentRevision,
-			EnvironmentRef: sb.EnvironmentRef, EnvironmentRevision: sb.EnvironmentRevision, Owner: runner.Owner, SwitchesModel: runner.SwitchesModel,
+			EnvironmentRef: sb.EnvironmentRef, EnvironmentRevision: sb.EnvironmentRevision, Owner: runner.Owner, SwitchesModel: runner.SwitchesModel, TakesSettings: runner.TakesSettings,
 		})
 		if err == nil {
 			_ = reclaimed // run.start was appended by the claim itself (store.ClaimRunFor), once
@@ -1227,6 +1232,12 @@ func (o *Orchestrator) claim(ctx context.Context, sandboxID string, stamp store.
 		q, err := o.Store.QueuedRun(ctx, sandboxID)
 		if err != nil {
 			return nil, false, err
+		}
+		if q.Settings != nil && !stamp.TakesSettings {
+			if err := o.refuseSettings(ctx, q); err != nil {
+				return nil, false, err
+			}
+			continue
 		}
 		why, err := o.cannotRunOn(ctx, q, stamp.SwitchesModel)
 		if err != nil {
@@ -1676,7 +1687,7 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 	}
 	var resumeID string
 	if resume {
-		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID, RequestedModel: o.lastModel(ctx, r)})
+		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID, RequestedModel: o.lastModel(ctx, r), Settings: r.Settings})
 		if err != nil {
 			item.Reason = strings.TrimSpace(item.Reason + " resume run not queued: " + err.Error())
 		} else {

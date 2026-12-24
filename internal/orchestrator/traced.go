@@ -65,6 +65,7 @@ func (o *Orchestrator) NextRunFor(ctx context.Context, sandboxID, owner string, 
 type Runner struct {
 	Owner         string
 	SwitchesModel bool // it puts the agent on the model a run or a message asks for
+	TakesSettings bool // it runs a run with its settings (model.TurnSettings)
 	ErasesFiles   bool // it erases what AgentErasures names, and nothing of that has just failed
 }
 
@@ -73,6 +74,9 @@ func (o *Orchestrator) NextRunOf(ctx context.Context, sandboxID string, runner R
 	ctx, span := o.span(ctx, "NextRun", sandboxAttr(sandboxID))
 	r, err := o.nextRunFor(ctx, sandboxID, runner, wait)
 	if r != nil {
+		if runner.TakesSettings {
+			o.nameChatFiles(ctx, r)
+		}
 		span.SetAttributes(runAttr(r.ID), attribute.Int("attempt", r.Attempt))
 	}
 	if errors.Is(err, store.ErrNotFound) || err != nil && errors.Is(err, ctx.Err()) {

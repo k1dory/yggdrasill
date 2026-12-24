@@ -68,6 +68,10 @@ type RunDelivery interface {
 // is an ErrNotFound: there is no work for the owner now.
 var ErrOwnerBusy = fmt.Errorf("%w: the owner is executing a run it confirmed", ErrNotFound)
 
+// errTakesNoSettings: a run with Settings was claimed for a runner that does not follow them (in
+// Postgres the trigger of step 22 says so). The orchestrator refuses such a run instead.
+var errTakesNoSettings = errors.New("the run has settings its runner does not know")
+
 // ErrBatchMismatch: the X-Batch-Id was already used for a different body.
 var ErrBatchMismatch = errors.New("batch id was already used with a different body")
 

@@ -280,6 +280,7 @@ func withoutText(body []byte) []byte {
 			}
 		}
 		delete(m, "session")
+		delete(m, "settings")
 		delete(m, "files")
 	}
 	strip(a)
@@ -388,7 +389,7 @@ func (m *Memory) eraseRunsLocked(sandboxID, chat string, now time.Time) {
 	for _, r := range m.runs {
 		if r.SandboxID == sandboxID && (chat == EveryChat || r.ChatID == chat) && r.ErasedAt == nil {
 			m.eraseAgentLocked(sandboxID, model.EraseSession, r.Session)
-			r.Task, r.Session, r.ErasedAt = "", "", &now
+			r.Task, r.Session, r.Settings, r.ErasedAt = "", "", nil, &now
 		}
 	}
 }
