@@ -20,6 +20,7 @@ type Memory struct {
 	mu        sync.Mutex
 	sandboxes map[string]*model.Sandbox
 	runs      map[string]*model.Run
+	chats     []model.Chat // oldest first
 	events    []*model.Event
 	instances map[int]*model.Instance
 	idem      map[string]*Idempotent
@@ -427,6 +428,7 @@ func (m *Memory) DeleteSandbox(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	delete(m.sandboxes, id)
+	m.chats = slices.DeleteFunc(m.chats, func(c model.Chat) bool { return c.SandboxID == id })
 	return nil
 }
 
@@ -585,6 +587,7 @@ func (m *Memory) RunningRun(_ context.Context, sandboxID string) (*model.Run, er
 func (m *Memory) AppendEvent(_ context.Context, e *model.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.inRunsChatLocked(e)
 	m.nextEvent++
 	e.ID = m.nextEvent
 	if e.At.IsZero() {
@@ -809,7 +812,7 @@ func (f Filter) matchRun(r *model.Run) bool {
 	if f.Slug != "" && r.Slug != f.Slug {
 		return false
 	}
-	if f.SandboxID != "" && r.SandboxID != f.SandboxID {
+	if f.SandboxID != "" && r.SandboxID != f.SandboxID || f.Chat != nil && r.ChatID != *f.Chat {
 		return false
 	}
 	if f.RunID != "" && r.ID != f.RunID {
@@ -831,7 +834,7 @@ func (f Filter) matchEvent(e *model.Event) bool {
 	if f.Slug != "" && e.Slug != f.Slug {
 		return false
 	}
-	if f.SandboxID != "" && e.SandboxID != f.SandboxID {
+	if f.SandboxID != "" && e.SandboxID != f.SandboxID || f.Chat != nil && e.ChatID != *f.Chat {
 		return false
 	}
 	if f.RunID != "" && e.RunID != f.RunID {
@@ -1836,6 +1839,7 @@ type memBatch struct {
 
 // appendEventLocked is AppendEvent under the lock already held.
 func (m *Memory) appendEventLocked(e *model.Event) {
+	m.inRunsChatLocked(e)
 	m.nextEvent++
 	e.ID = m.nextEvent
 	if e.At.IsZero() {
@@ -2194,6 +2198,7 @@ func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event)
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
 	m.runs[r.ID] = newRun(r)
+	m.inRunsChatLocked(e)
 	m.nextEvent++
 	e.ID = m.nextEvent
 	if e.At.IsZero() {

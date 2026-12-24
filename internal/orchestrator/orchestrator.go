@@ -1021,22 +1021,26 @@ func (o *Orchestrator) markDeleting(ctx context.Context, id string) (*model.Sand
 
 // CreateRun queues a task and wakes the sandbox if needed.
 func (o *Orchestrator) CreateRun(ctx context.Context, sandboxID, task string) (*model.Run, error) {
-	return o.CreateRunOn(ctx, sandboxID, task, "")
+	return o.CreateRunTo(ctx, sandboxID, task, To{})
 }
 
-// CreateRunOn is CreateRun on a model of those the sandbox's profile allows ("": the profile's own).
-func (o *Orchestrator) CreateRunOn(ctx context.Context, sandboxID, task, modelName string) (*model.Run, error) {
+// CreateRunTo is CreateRun in a chat of the sandbox and on a model of those its profile allows.
+func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, to To) (*model.Run, error) {
+	chat, err := o.ChatKey(ctx, sandboxID, to.Chat)
+	if err != nil {
+		return nil, err
+	}
 	requested := ""
-	if modelName != "" {
+	if to.Model != "" {
 		sb, err := o.Store.GetSandbox(ctx, sandboxID)
 		if err != nil {
 			return nil, err
 		}
-		if requested, err = requestedModel(sb, modelName); err != nil {
+		if requested, err = requestedModel(sb, to.Model); err != nil {
 			return nil, err
 		}
 	}
-	return o.queueRun(ctx, sandboxID, &model.Run{Task: task, RequestedModel: requested})
+	return o.queueRun(ctx, sandboxID, &model.Run{Task: task, ChatID: chat, RequestedModel: requested})
 }
 
 func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.Run) (*model.Run, error) {
@@ -1094,6 +1098,9 @@ func (o *Orchestrator) wakeForRun(ctx context.Context, sandboxID, runID string) 
 // seen by the finish, which hands it to the next run when this one never took it.
 func (o *Orchestrator) Input(ctx context.Context, sandboxID, runID, text string) error {
 	return o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
+		if err := o.givesWay(ctx, sandboxID, runID); err != nil {
+			return err
+		}
 		return o.input(ctx, sandboxID, runID, text, nil)
 	})
 }
@@ -1649,7 +1656,7 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 	}
 	var resumeID string
 	if resume {
-		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, RequestedModel: o.lastModel(ctx, r)})
+		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID, RequestedModel: o.lastModel(ctx, r)})
 		if err != nil {
 			item.Reason = strings.TrimSpace(item.Reason + " resume run not queued: " + err.Error())
 		} else {

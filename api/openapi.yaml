@@ -293,6 +293,7 @@ paths:
       summary: List runs
       parameters:
         - { name: status, in: query, schema: { type: string, enum: [queued, running, done, failed, cancelled] } }
+        - { $ref: "#/components/parameters/chat" }
         - { $ref: "#/components/parameters/limit" }
         - { $ref: "#/components/parameters/after" }
       responses:
@@ -329,6 +330,7 @@ paths:
               properties:
                 task: { type: string, description: Task text handed to the harness }
                 model: { type: string, description: "One of `GET /v1/sandboxes/{id}/models`; anything else is a 400. Absent: the profile's own model" }
+                chat: { type: string, description: "A chat of the sandbox (`GET /v1/sandboxes/{id}/chats`), 404 when it has none such. Absent: `main`" }
       responses:
         "202":
           description: Queued
@@ -408,7 +410,7 @@ paths:
         "204": { description: Persisted in the event stream (a storage failure is a 500, never a silent 204) }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "409": { description: "Run already finished, or the sandbox's harness takes no input during a run (text mode)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "Run already finished, the sandbox's harness takes no input during a run (text mode), or another chat waits: send it as a message", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "413": { $ref: "#/components/responses/TooLarge" }
@@ -434,6 +436,10 @@ paths:
         to `uploads/<name>` first. Attached paths are listed after the text so the agent knows where
         to look. Supports `Idempotency-Key`.
 
+        All of this is per chat. The runs of a sandbox execute one at a time, in the order they were
+        queued: while another chat has one waiting, the chat in progress takes no more messages
+        (they become its next run, behind that one) and its run ends after its turn.
+
         Limits: a JSON body is at most 1 MiB; a multipart body carries at most 8 `file` parts of
         16 MiB each and is at most 8 × 16 MiB + 1 MiB as a whole. Over either is 413.
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
@@ -447,6 +453,7 @@ paths:
                 text: { type: string }
                 attachments: { type: array, items: { type: string }, description: "Workspace paths (relative to /workspace)" }
                 model: { type: string, description: "One of `GET /v1/sandboxes/{id}/models`; anything else is a 400. Absent: the profile's own model, whatever the message before asked for" }
+                chat: { type: string, description: "A chat of the sandbox (`GET /v1/sandboxes/{id}/chats`), 404 when it has none such. Absent: `main`" }
           multipart/form-data:
             schema:
               type: object
@@ -454,6 +461,7 @@ paths:
                 text: { type: string }
                 file: { type: array, items: { type: string, format: binary } }
                 model: { type: string, description: As in the JSON body }
+                chat: { type: string, description: As in the JSON body }
       responses:
         "202":
           description: Accepted
@@ -482,6 +490,7 @@ paths:
       summary: The conversation so far (one page)
       description: Turns derived from the event stream. `X-Next-Cursor` is the last event scanned; continue with `?after=`.
       parameters:
+        - { $ref: "#/components/parameters/chat" }
         - { name: after, in: query, schema: { type: integer, format: int64 }, description: "Event id to continue after" }
         - { name: limit, in: query, schema: { type: integer, default: 500, maximum: 5000 }, description: "Events to scan" }
         - { name: raw, in: query, schema: { type: boolean, default: false }, description: "Also return harness output that is not a turn (role log)" }
@@ -523,12 +532,84 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/chats:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      tags: [conversation]
+      summary: Open another conversation in the sandbox
+      description: |
+        Its messages, runs and agent session are its own: the agent sees nothing said in the other
+        chats. The workspace is shared. Runs of all chats execute one at a time (see POST messages).
+        Supports `Idempotency-Key`. At most 1000 per sandbox (429 beyond).
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 200 }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Chat" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "Sandbox is being deleted", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/KeyReused" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [conversation]
+      summary: The sandbox's conversations, `main` first, then by creation
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Chat" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/chats/{chat}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - { name: chat, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [conversation]
+      summary: Rename a chat (not `main`, which has no title)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, maxLength: 200 }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Chat" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/messages/stream:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
       tags: [conversation]
       summary: The conversation as server-sent events (replay after ?after or Last-Event-ID, then live)
       parameters:
+        - { $ref: "#/components/parameters/chat" }
         - { name: after, in: query, schema: { type: integer, format: int64 } }
         - { name: raw, in: query, schema: { type: boolean, default: false } }
         - { name: tools, in: query, schema: { type: string, enum: [full] }, description: "Tool turns carry the call in `data`, and its updates and result come as role `tool_update`. Arguments and results are there as far as the profile keeps them (`harness.tool_io`)." }
@@ -547,10 +628,11 @@ paths:
     post:
       tags: [conversation]
       summary: End the open conversation
+      parameters: [{ $ref: "#/components/parameters/chat" }]
       description: The runner closes the harness's input (`run.close`); the harness exits and the run finishes with its result. The next message resumes the session in a new run.
       responses:
         "200": { description: The run being closed, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
-        "409": { description: "No run in progress", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "No run in progress, or it is of another chat than the one named", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2577,6 +2659,7 @@ components:
       in: header
       schema: { type: integer, format: int64, minimum: 0 }
       description: "The id of the last `input` event the harness certainly took, 0 for none. Should the pod go away, messages never handed to the runner become the next run, and those handed out past this one are named in the conversation (`acp.undelivered`). Absent (a runner of an older release): which were taken is not known, and the conversation says so."
+    chat: { name: chat, in: query, schema: { type: string }, description: "Only this chat of the sandbox; `main`: the one of what names no chat. Absent: every chat" }
     idempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2743,6 +2826,7 @@ components:
         usage: { $ref: "#/components/schemas/Usage" }
         usage_by_model: { type: array, items: { $ref: "#/components/schemas/Usage" }, description: "`usage` split by model, when the run used more than one; `usage.model` is then the last one" }
         requested_model: { type: string, description: "The model the run was asked to start on; absent: the profile's own" }
+        chat_id: { type: string, description: "The chat it is part of; absent: `main`" }
         agent_version: { type: string, description: "Agent image that executed the run" }
         agent_ref: { type: string, description: "Catalogue revisions the run executed under, fixed when it was claimed" }
         agent_revision: { type: integer }
@@ -3229,6 +3313,14 @@ components:
         path: { type: string, example: spec.resources.cpu_limit }
         from: { description: "Absent when the field is added" }
         to: { description: "Absent when the field is removed" }
+    Chat:
+      type: object
+      required: [id, sandbox_id, title, created_at]
+      properties:
+        id: { type: string, description: "`main`: the one every sandbox has" }
+        sandbox_id: { type: string }
+        title: { type: string }
+        created_at: { type: string, format: date-time }
     Message:
       type: object
       description: One turn of a sandbox's conversation, derived from the event stream
@@ -3238,6 +3330,7 @@ components:
         role: { type: string, enum: [user, assistant, tool, tool_update, system, request, resolved, commands, log], description: "tool_update: progress or the result of a tool call, only with tools=full; request: the agent asks the person something (answer: POST /requests/{request_id}); resolved: how a request was answered; commands: the slash commands the agent offers now" }
         text: { type: string }
         at: { type: string, format: date-time }
+        chat_id: { type: string, description: "The chat it is part of; absent: `main`" }
         model: { type: string, description: "On a user turn: the model it asked for; absent: the profile's own" }
         message_key: { type: string, description: "On an assistant turn whose text was streamed while it was written (MessagePartial): the turn replaces the draft with this key" }
         data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued, or acp.undelivered {outcome, messages, text}: turns (their ids) the agent did not get (unprocessed) or may not have (unconfirmed), or acp.model {model, outcome, error, messages, text}: the agent changed its model (selected) or could not (refused: these turns, or the run's own task, were not processed); with tools=full on a tool or tool_update turn {type: acp.tool_call | acp.tool_update, tool_call_id, title, kind, status, input, output, locations[{path, line}], input_truncated, output_truncated, diffs[]}, or {type: tools, calls[]} when one line carries several; docs/chat-and-files.md" }
@@ -3353,6 +3446,7 @@ components:
         run_id: { type: string }
         type: { type: string, enum: [status, run.queued, run.started, run.output, run.finished, run.cancel, run.close, input, reply, fs.request, fs.result, egress.allow, egress.deny, rollout] }
         data: { type: string, description: "status: new status; run.started: agent version; run.finished: final run status; reply: the answer to a request of the agent (JSON); fs.request: FSRequest JSON; fs.result: FSResult JSON; egress.*: Egress JSON; rollout: {from, to, mode, run_id, resume_id}" }
+        chat_id: { type: string, description: "The chat of its run; absent: `main`, or an event of no run" }
         model: { type: string, description: "input: the model the message asked for; absent: the profile's own" }
         at: { type: string, format: date-time }
     UsageTotals:

@@ -70,6 +70,8 @@ type Filter struct {
 	// RunScope (events only): keep events of this run and events addressed to no run (run_id ""),
 	// applied in the store before LIMIT.
 	RunScope string
+	// Chat keeps the runs or events of one chat ("": the main one); nil: all.
+	Chat     *string
 	From, To time.Time
 	AfterID  int64  // events only: pagination cursor
 	Cursor   Cursor // runs only: page cursor
