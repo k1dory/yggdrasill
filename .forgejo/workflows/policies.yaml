@@ -5,7 +5,11 @@ on:
   pull_request:
     paths: ["policies/**", "internal/policy/**", "internal/gateway/**"]
   push:
-    branches: [main]
+    branches: [main, dev]
+# A newer push to dev cancels the run of the older one; runs of main and of pull requests are
+# not cancelled. Without a group nothing is queued.
+concurrency:
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
 jobs:
   test:
     runs-on: docker

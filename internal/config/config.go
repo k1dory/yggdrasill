@@ -200,6 +200,8 @@ type Config struct {
 		// EventRetention: events older than this are deleted, except the conversations of
 		// sandboxes that exist, unfinished runs and sandbox status changes. 0 (default): never.
 		EventRetention time.Duration `yaml:"event_retention"`
+		// PartialText: the text an agent is writing is kept for messages/stream?partial=true. Absent: true.
+		PartialText *bool `yaml:"partial_text"`
 	} `yaml:"sandbox"`
 	// Accounting: what GET /v1/usage prices and how much of the gateway traffic lands in the trace.
 	Accounting struct {

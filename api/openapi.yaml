@@ -504,7 +504,7 @@ paths:
         - { name: after, in: query, schema: { type: integer, format: int64 } }
         - { name: raw, in: query, schema: { type: boolean, default: false } }
         - { name: tools, in: query, schema: { type: string, enum: [full] }, description: "Tool turns carry the call in `data`, and its updates and result come as role `tool_update`. Arguments and results are there as far as the profile keeps them (`harness.tool_io`)." }
-        - { name: partial, in: query, schema: { type: boolean, default: false }, description: "Also the text the agent is writing now, as `event: partial` frames (data = MessagePartial). They have no id and do not move Last-Event-ID; a new connection gets the draft from its beginning." }
+        - { name: partial, in: query, schema: { type: boolean, default: false }, description: "Also the text the agent is writing now, as `event: partial` frames (data = MessagePartial). They have no id and do not move Last-Event-ID; a new connection gets the draft from its beginning. None when the administrator turned them off (`sandbox.partial_text`)." }
       responses:
         "200": { description: "text/event-stream; event = role, id = event id, data = Message; with partial=true also event = partial without id, data = MessagePartial; a final `event: error` frame (an Error body) when the log cannot be read: reconnect with Last-Event-ID" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2262,7 +2262,7 @@ paths:
         "204": { description: Stored }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/CertificateRefused" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { description: "No such run, or drafts are turned off (`sandbox.partial_text`): send no more for this run", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: "The stored draft is shorter than offset (send it from 0), the message is finished, the run is not running, or X-Run-Attempt names an attempt the run was handed out past", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }

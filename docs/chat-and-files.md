@@ -418,15 +418,16 @@ restarts and replicas and needs no second store. Each turn is `{id, run_id, role
 `id` is the event the turn came from; `?after=<id>` and the SSE `Last-Event-ID` continue from
 there, and `X-Next-Cursor` on a page is the last event scanned (turns are a subset of events).
 
-With `?partial=true` the stream also carries the text an ACP agent is writing, about four times a
-second: `event: partial` with `{run_id, message_key, kind, offset, text}`, `kind` being `message` or
+With `?partial=true` the stream also carries the text an ACP agent is writing, up to four times a
+second, less often as it gets long: `event: partial` with `{run_id, message_key, kind, offset, text}`, `kind` being `message` or
 `thought`. The client keeps the first `offset` characters (code points, not UTF-16 units) of the draft
 `message_key` and appends `text`; `offset: 0` starts it anew. The `assistant` turn with the same
 `message_key` replaces the draft; a frame that still comes under that key is to be ignored. A thought has no turn: another draft or `done: true` ends it.
 These frames have no `id`, so `Last-Event-ID` stays at the last turn, and a new connection gets the
 draft from its beginning. A draft is not an event: it is one row per run, overwritten
 (`run_partials`), it may be lost, and past 65536 characters the rest comes with the turn. A runner or
-a harness that sends none (`stream-json`, `args`) leaves the stream as it is without the parameter.
+a harness that sends none (`stream-json`, `args`) leaves the stream as it is without the parameter,
+and so does `sandbox.partial_text: false`.
 
 An accepted message (202) outlives the run it was sent to. When the pod goes away (a forced sleep, a
 rollout, a lost node), the messages that never reached the runner become the next run. A sandbox left

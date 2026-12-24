@@ -51,6 +51,8 @@ sandboxd:
     idleCheckEvery: 1m
     eventRetention: 0s    # delete events older than this (at least 24h); 0s = never.
                           # Conversations of sandboxes that exist are kept; egress counts of the deleted days are gone.
+    partialText: true     # keep the text an agent is writing (messages/stream?partial=true): up to 4 database
+                          # writes a second per run while an ACP agent writes; false = finished messages only
   preview:
     domain: preview.example.com
     authUrl: https://ai.example.com/api/preview/auth

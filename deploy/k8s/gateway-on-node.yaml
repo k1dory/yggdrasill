@@ -108,6 +108,7 @@ data:
       ready_timeout: 3m
       idle_check_every: 1m
       event_retention: 0s
+      partial_text: true
     preview:
       domain: preview.example.com
       auth_url: "https://ai.example.com/api/preview/auth"
@@ -335,7 +336,7 @@ spec:
         app.kubernetes.io/version: "0.1.0"
         helm.sh/chart: agent-sandbox-0.1.0
       annotations:
-        checksum/config: 20517cb6a710357fe22b01f90af814e32906e1f87af70039c624b510022a5223
+        checksum/config: 76dc01f58f50bd79967e6409e45948b3ee17ab329cb14b3fc6a4c7ba4a8365aa
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
         prometheus.io/path: /metrics
