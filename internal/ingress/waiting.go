@@ -82,6 +82,9 @@ func (h *Handler) service(r *http.Request, sb *model.Sandbox) *model.Service {
 // request, it gets the page a starting service gets: a visitor sees one wait, not two.
 func writeAsleep(w http.ResponseWriter, r *http.Request, sb *model.Sandbox) {
 	switch {
+	case sb.Status == model.StatusSleeping && opensSocket(r): // which wakes nothing
+		writeState(w, r, http.StatusServiceUnavailable, "unavailable", "The sandbox is asleep",
+			"A WebSocket does not wake it, any other request does.")
 	case sb.Status == model.StatusCreating, sb.Status == model.StatusWaking, sb.Status == model.StatusRunning,
 		sb.WakeOnPreview && (sb.Status == model.StatusSleeping || sb.Status == model.StatusStopping):
 		writeStarting(w, r)
@@ -139,6 +142,11 @@ func writeState(w http.ResponseWriter, r *http.Request, status int, code, title,
 <body style="font-family:system-ui;margin:4rem auto;max-width:32rem"><h1>`+html.EscapeString(title)+`</h1>
 <p>`+html.EscapeString(text)+`</p></body>
 `)
+}
+
+// opensSocket: the request asks for a WebSocket.
+func opensSocket(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
 // opensPage: the answer is shown as a page. Browsers say what it is for; others by what they accept.

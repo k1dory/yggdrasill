@@ -30,7 +30,7 @@ func (o *Orchestrator) keepWritten(ctx context.Context, sandboxID, path string) 
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := o.Store.EraseFile(ctx, sandboxID, path); err != nil {
-			o.Log.Error("a deleted conversation's file stays in the workspace", "component", "files", "kind", "erase", "sandbox_id", sandboxID, "err", err)
+			o.Log.Error("a deleted conversation's file stays in the workspace", "component", "events", "kind", "erase", "sandbox_id", sandboxID, "err", err)
 		}
 	}, nil
 }
