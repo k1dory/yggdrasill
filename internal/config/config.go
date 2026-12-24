@@ -203,6 +203,8 @@ type Config struct {
 		// PartialText: the text an agent is writing is kept for messages/stream?partial=true. Absent: true.
 		PartialText *bool `yaml:"partial_text"`
 	} `yaml:"sandbox"`
+	// Files: limits of workspace files and attachments, and the memory their contents may take.
+	Files orchestrator.FileLimits `yaml:"files"`
 	// Accounting: what GET /v1/usage prices and how much of the gateway traffic lands in the trace.
 	Accounting struct {
 		PodHourUSD  float64 `yaml:"pod_hour_usd"` // price of one sandbox pod-hour; 0 = report time only
@@ -268,6 +270,9 @@ func Load(path string) (*Config, error) {
 	}
 	if err := negativeDurations(reflect.ValueOf(c), ""); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := c.Files.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: files: %w", path, err)
 	}
 	if c.Listen.API == "" {
 		c.Listen.API = ":8080"

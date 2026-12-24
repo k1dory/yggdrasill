@@ -144,6 +144,16 @@ sandbox:
   # 4 database writes a second per run while an ACP agent writes. false: runners stop sending it
   # and the parameter shows nothing; finished messages are not affected.
   partial_text: true
+# Workspace files and attachments. memory_bytes is what contents on their way may take in this process
+# at a time (each twice its size), a tenant's at most half; a transfer waits for its share up to wait,
+# then gets 503, and has transfer_timeout to come in or go out.
+files:
+  max_file_bytes: 26214400       # 25 MiB, one file
+  max_upload_files: 50           # of one message
+  max_upload_bytes: 209715200    # 200 MiB, of one message together
+  memory_bytes: 268435456        # 256 MiB; at least four times max_file_bytes
+  wait: 15s
+  transfer_timeout: 2m
 # Accounting: GET /v1/usage prices pod time with this; the trace records gateway decisions.
 accounting:
   pod_hour_usd: 0        # 0 = report pod time without a price

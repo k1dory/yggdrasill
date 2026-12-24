@@ -563,7 +563,7 @@ client ── GET /files?path=repo ──▶ sandboxd ── fs.request event �
 
 - **list** returns entries (`path`, `type`, `size`, `mod_time`) below `path`, `depth` levels deep
   (1..8, at most 5000 entries, `truncated` when cut).
-- **read** has the runner upload the file to a transfer blob (`POST /agent/blobs`, 16 MiB
+- **read** has the runner upload the file to a transfer blob (`POST /agent/blobs`, 25 MiB
   limit); the API streams it back with the detected content type and deletes the blob.
 - **write** stores the body as a transfer blob first; the runner fetches it
   (`GET /agent/blobs/{name}`) and writes the file atomically, creating parent directories.
@@ -588,6 +588,34 @@ lists every unanswered request of the last ten minutes, however long the answere
 it). The gateway side resolves only the connections of the host being requested, so a secret
 missing for one external service never blocks the agent's calls to the control plane or to
 other services.
+
+**Versions.** A listing has a `version` for every file, `GET /files/content` has it as `ETag`: an
+opaque string, another one after every write, replacement, renaming or change of permissions, by the
+agent as well. It is made of the inode, its change time and the size, not of the content; two changes
+within one tick of the kernel's clock (milliseconds) that keep the size may share one.
+
+- `PUT /files/content` with `If-Match: "<version>"` replaces that version only, with
+  `If-None-Match: *` it only creates. Otherwise 412 `version_mismatch` with the current `version`, and
+  nothing is changed. A file that already holds the content sent is a success: a write whose answer
+  was lost can be repeated.
+- `DELETE /files?path=` deletes a file, a link itself or an empty directory, `recursive=true` a
+  directory with everything in it. `If-Match` as above.
+- `POST /files/move` with `{"from", "to", "version"}` renames a file, a link or a directory, never
+  over something that exists (409 `target_exists`).
+
+Between the check of a version and the replacement of the file there are microseconds in which the
+agent, which writes past the API, may still write. That there is no file is decided by the kernel in
+one step.
+
+**A lost pod.** A deletion or a renaming is done by the runner it was handed to or not at all: a pod
+that replaces it does not get the request, and nobody does it after the client has stopped waiting.
+The client gets 504 `timeout`, not a 404 for its own deletion, and looks before it repeats.
+
+**Limits** (`files` in the server's configuration): 25 MiB a file, 50 files and 200 MiB a message.
+Contents on their way take at most `memory_bytes` of sandboxd's memory, a tenant's at most half; over
+it a transfer waits a few seconds, then gets 503 with `Retry-After`. The runner does not hold them in
+memory. Under a runner of an older release versions are absent, a file is read up to 16 MiB, and what
+such a runner cannot do is 409 `runner_outdated`.
 
 A file request on a sleeping sandbox wakes it (pass `?wake=false` to get 409 instead) and waits
 up to three minutes for the pod; on a running sandbox the wait is one minute (504 on timeout).
