@@ -332,6 +332,7 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   closed, a grace period, SIGTERM to everything it started and SIGKILL ten seconds later to what is
   left. What an agent starts in the background (Hermes's gateway daemon, a server of its own) does
   not outlive the run, also in a session of its own (`setsid`); the run is finished once it is gone.
+  What is to stay is declared as a service ([below](#services-a-server-behind-the-preview)).
 - **Output.** The runner writes what the agent reports as one JSON line each:
 
   | `type`            | fields                                                    | transcript |
@@ -557,6 +558,46 @@ other services.
 A file request on a sleeping sandbox wakes it (pass `?wake=false` to get 409 instead) and waits
 up to three minutes for the pod; on a running sandbox the wait is one minute (504 on timeout).
 Requests older than ten minutes are not served: whoever asked has stopped waiting.
+
+## Services: a server behind the preview
+
+A dev server the agent starts itself ends with its run. One that is to stay is declared:
+
+```sh
+curl -X PUT $SANDBOXD_URL/v1/sandboxes/sb_1234/services/web -H "Authorization: Bearer $SANDBOXD_TOKEN" \
+  -d '{"command": "npm run dev -- --host 0.0.0.0", "workdir": "repo", "port": 3000}'
+sandboxctl preview sb_1234 -port 3000
+```
+
+The runner keeps the command running beside the runs, starts it with every pod of the sandbox (so
+also after a sleep) and starts it again when it ends.
+
+- **The command** stays in the foreground and listens on `port` on all addresses: the preview cannot
+  reach `127.0.0.1`, where many dev servers listen unless told otherwise. `workdir` is a directory of
+  the workspace, its root when absent. A sandbox has at most 3 services, one per port.
+- **State** (`GET /v1/sandboxes/{id}/services/{name}`): `starting` until the port listens, then
+  `running`; `stopped` while the sandbox has no pod. A command that ends is started again after 1, 2,
+  4 and 8 seconds and is `failed` after five failures in a row (ten minutes of running wipe the
+  count). It is `failed` at once when it listens on a loopback address only, or on nothing for ten
+  minutes. `error` says why, `log` has the last 32 KiB of output, the secrets the runner knows
+  masked. The same `PUT` again starts a failed service again.
+- **The port is taken** when the agent already runs a server of its own on it: stop that one first.
+- **Change and end.** A `PUT` with another body and a `DELETE` end the old process with everything it
+  started (SIGTERM, SIGKILL ten seconds later) before anything new starts. Sleep, deletion and a
+  rollout end the services with the pod.
+- **Sleep.** Declaring a service wakes no sandbox and a running one keeps none awake: in a sandbox
+  with services a request that leaves it counts as activity only during a run. Visits to the preview
+  count as before.
+- **Rights.** A service has the uid, the network policy and the environment of the agent's processes,
+  without the variables that configure the runner and the harness. Because the uid is the same, the
+  agent can stop a service or change the code it runs; it cannot make a process of its own pass for
+  one, and what it leaves running still ends with the run.
+- **Releases.** A pod whose agent image has no services yet is said to be so: `PUT` answers 409
+  `runner_outdated`, and a declared service is `failed` with the reason.
+
+**Docker Compose** (sandboxes with Docker): the agent runs `docker compose up -d`. In the foreground
+`docker compose up` ends with the run and stops its containers. The containers are not a service:
+they are gone after a sleep, and `up -d` as a service's command only ends again and again.
 
 ## Design notes
 

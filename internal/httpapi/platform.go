@@ -214,6 +214,7 @@ func (p *Platform) routes() *routeMux {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/runs/{run}/input", p.auth(p.input))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/runs/{run}/close", p.auth(p.closeRun))
 	p.chatRoutes(mux)
+	p.serviceRoutes(mux)
 	mux.HandleFunc("GET /v1/sandboxes/{id}/events", p.auth(p.events))
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/preview", p.auth(p.setPreview))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/preview/ticket", p.auth(p.previewTicket))
@@ -1309,6 +1310,8 @@ const (
 	CodeRateLimited       = "rate_limited"         // 429: too many attempts from this address
 	CodeCursorExpired     = "cursor_expired"       // 410: events after the cursor were deleted (event retention)
 	CodePreviewTaken      = "preview_host_taken"   // 409: another sandbox holds the preview host
+	CodeServicePort       = "service_port_taken"   // 409: another service of the sandbox has the port
+	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services
 )
 
 func codeFor(status int) string {

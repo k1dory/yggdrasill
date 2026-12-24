@@ -430,6 +430,7 @@ func (m *Memory) DeleteSandbox(_ context.Context, id string) error {
 		m.startErasureLocked(id, EveryChat)
 	}
 	delete(m.sandboxes, id)
+	delete(m.services, id)
 	m.chats = slices.DeleteFunc(m.chats, func(c model.Chat) bool { return c.SandboxID == id })
 	return nil
 }

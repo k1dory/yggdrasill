@@ -529,6 +529,30 @@ BEGIN
 END
 $$;
 
+-- step 20: services
+-- Commands kept running in a sandbox. revision is new with every change, also of a service deleted
+-- and declared again; instance and what follows it are the runner's last report about it (0: none).
+-- services_runner is the last pod instance whose runner asked for the sandbox's services.
+CREATE SEQUENCE IF NOT EXISTS service_revisions;
+CREATE TABLE IF NOT EXISTS services (
+    sandbox_id text NOT NULL REFERENCES sandboxes (id) ON DELETE CASCADE,
+    name       text NOT NULL,
+    command    text NOT NULL,
+    workdir    text NOT NULL,
+    port       integer NOT NULL,
+    revision   bigint NOT NULL,
+    created_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL,
+    instance   integer NOT NULL DEFAULT 0,
+    state      text NOT NULL DEFAULT '',
+    error      text NOT NULL DEFAULT '',
+    restarts   integer NOT NULL DEFAULT 0,
+    log        text NOT NULL DEFAULT '',
+    PRIMARY KEY (sandbox_id, name),
+    UNIQUE (sandbox_id, port)
+);
+ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS services_runner integer NOT NULL DEFAULT 0;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.
