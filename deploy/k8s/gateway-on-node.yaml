@@ -128,7 +128,7 @@ metadata:
 data:
   backend-dev.yaml: |
     # yaml-language-server: $schema=./schema.json
-    # backend-dev: full git flow (push is further limited to agent/* branches by Forgejo branch
+    # backend-dev: full git flow (push is further limited to agent/* branches by the Git server's branch
     # protection and the per-agent token), LLM API, MCP read-only.
     slug: backend-dev
     tenants: ["*"]        # any tenant may create backend-dev sandboxes; list tenants to restrict
@@ -136,7 +136,7 @@ data:
       - host: git.example.com
         paths: ["/*/*/info/refs", "/*/*/git-upload-pack", "/*/*/git-receive-pack"]
         inject:
-          Authorization: "Basic secret:forgejo-basic"
+          Authorization: "Basic secret:git-basic"
       - host: api.anthropic.com
         paths: ["/v1/**"]
         methods: [POST]
@@ -153,7 +153,7 @@ data:
       - host: git.example.com
         paths: ["/*/*/info/refs", "/*/*/git-upload-pack"]
         inject:
-          Authorization: "Basic secret:forgejo-basic"
+          Authorization: "Basic secret:git-basic"
       - host: api.anthropic.com
         paths: ["/v1/**"]
         inject:
@@ -167,7 +167,7 @@ data:
       - host: git.example.com
         paths: ["/*/*/info/refs", "/*/*/git-upload-pack"]
         inject:
-          Authorization: "Basic secret:forgejo-basic"
+          Authorization: "Basic secret:git-basic"
       - host: netbox.example.com
         paths: ["/api/**"]
         methods: [GET, HEAD]
@@ -334,7 +334,7 @@ spec:
         app.kubernetes.io/version: "0.1.0"
         helm.sh/chart: agent-sandbox-0.1.0
       annotations:
-        checksum/config: 3ae677c362bffad865d1ca8b8656bfa05a8d35802ca7a03da6c49189a611624e
+        checksum/config: 49b5a5ea22fbde7b5db9502796cdce5c399212bf86f6f980b9d4acdefb88d262
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
         prometheus.io/path: /metrics

@@ -6,7 +6,7 @@ allow:
   - host: git.example.com
     paths: ["/*/*/info/refs", "/*/*/git-upload-pack"]
     inject:
-      Authorization: "Basic secret:forgejo-basic"
+      Authorization: "Basic secret:git-basic"
   - host: netbox.example.com
     paths: ["/api/**"]
     methods: [GET, HEAD]

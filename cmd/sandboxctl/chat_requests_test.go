@@ -90,7 +90,7 @@ func TestBuildReply(t *testing.T) {
 
 // @path names a workspace file to attach; an e-mail address or a trailing comma is not part of it.
 func TestMentions(t *testing.T) {
-	got := mentions("look at @repo/main.go and @/workspace/uploads/spec.md, also @./notes.txt; mail me at lev@example.com, @repo/main.go again")
+	got := mentions("look at @repo/main.go and @/workspace/uploads/spec.md, also @./notes.txt; mail me at dev@example.com, @repo/main.go again")
 	if want := []string{"repo/main.go", "uploads/spec.md", "notes.txt"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("mentions: %q", got)
 	}
