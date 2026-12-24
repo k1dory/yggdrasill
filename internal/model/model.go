@@ -399,6 +399,10 @@ type Run struct {
 	// ClaimedBy is the instance the run was handed to; ClaimAcked that it confirmed it got it.
 	ClaimedBy  string `json:"-"`
 	ClaimAcked bool   `json:"-"`
+	// InputOffered is the last input event handed to the run's runner (nil: a run from before this
+	// was recorded), InputTaken the last one its harness took, as the runner says (nil: it does not).
+	InputOffered *int64 `json:"-"`
+	InputTaken   *int64 `json:"-"`
 }
 
 // Run modes (Mode): how the run relates to the conversation.

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,52 +21,165 @@ func conversationLock(sandboxID string) string { return "sandbox:" + sandboxID }
 // id: those messages are shown already.
 func undeliveredID(runID string) string { return KeyedID("undelivered|"+runID, "run") }
 
-// undelivered is the run to queue after runID for the messages sent to it past the input event
-// lastInput, nil when there are none (or the run is settled, or its sandbox is going away). It
-// is dated by the first of them: it runs before what was queued after that message.
-func (o *Orchestrator) undelivered(ctx context.Context, sandboxID, runID string, lastInput int64) (*model.Run, error) {
-	r, err := o.Store.GetRun(ctx, runID)
-	if err != nil {
+// left is what a run leaves behind when it ends: the messages it accepted and its agent did not, or
+// may not have, taken.
+type left struct {
+	next  *model.Run     // carries what the agent never got; nil: nothing, or it is not to be carried
+	lines []*model.Event // what the conversation says of the rest
+}
+
+func (l *left) say(r *model.Run, outcome, text string, ids []int64) {
+	l.lines = append(l.lines, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunOutput, Data: harness.Undelivered(outcome, text, ids).String()})
+}
+
+// leftBy is what r leaves behind when its pod goes away or a person cancels it. input is its input
+// past what the runner confirmed: messages never handed to the runner were certainly not taken, the
+// others may or may not have been. The first go to the next run (carry), the others are never sent
+// again: the conversation names them, and the person decides. unstarted is, for a run cancelled
+// before it started, the event that carries its own message.
+func leftBy(r *model.Run, input []*model.Event, carry bool, unstarted []int64) (l left) {
+	var never []*model.Event
+	var unsure []int64
+	for _, e := range input {
+		if r.InputOffered != nil && e.ID > *r.InputOffered {
+			never = append(never, e)
+		} else {
+			unsure = append(unsure, e.ID)
+		}
+	}
+	if len(unsure) > 0 {
+		text := "The run ended before the agent confirmed these messages: it may not have received them. They are not sent again."
+		if r.InputTaken == nil {
+			text, unsure = "The run ended and its runner does not say which messages the agent received: the last ones may not have arrived. They are not sent again.", nil
+		}
+		l.say(r, harness.Unconfirmed, text, unsure)
+	}
+	if carry {
+		l.next = carrying(r, never)
+		return l
+	}
+	for _, e := range never {
+		unstarted = append(unstarted, e.ID)
+	}
+	if len(unstarted) > 0 {
+		l.say(r, harness.Unprocessed, "The run was cancelled before the agent received these messages: they were not processed.", unstarted)
+	}
+	return l
+}
+
+// settleLeaving settles r together with what it leaves behind. s.Events come first, then what the
+// conversation says of the messages, run.finished, and the next run's run.queued.
+func (o *Orchestrator) settleLeaving(ctx context.Context, r *model.Run, s store.Settle, carry bool) (*model.Run, error) {
+	sb, err := o.Store.GetSandbox(ctx, r.SandboxID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	if r.SandboxID != sandboxID {
-		return nil, store.ErrNotFound
-	}
-	if r.Status != model.RunQueued && r.Status != model.RunRunning {
-		return nil, nil
-	}
-	sb, err := o.Store.GetSandbox(ctx, sandboxID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && sb.Status == model.StatusDeleting {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var texts []string
-	var at time.Time
-	for {
-		evs, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: sandboxID, RunID: runID, Types: []string{model.EventInput}, AfterID: lastInput, Limit: 500})
+	gone := err != nil || sb.Status == model.StatusDeleting // the conversation goes with the sandbox
+	var unstarted []int64
+	if !carry && r.Status == model.RunQueued {
+		queued, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: r.SandboxID, RunID: r.ID, Types: []string{model.EventRunQueued}, Limit: 1})
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range evs {
-			if len(texts) == 0 {
-				at = e.At
-			}
-			texts, lastInput = append(texts, e.Data), e.ID
+		for _, e := range queued {
+			unstarted = append(unstarted, e.ID)
 		}
+	}
+	var evs []*model.Event
+	s.Leave = func(r *model.Run, input []*model.Event) (*model.Run, []*model.Event) {
+		var l left
+		if !gone {
+			l = leftBy(r, input, carry, unstarted)
+		}
+		evs = append(l.lines, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(s.To)})
+		if l.next != nil {
+			evs = append(evs, queuedEvent(l.next))
+		}
+		return l.next, evs
+	}
+	settled, err := o.Store.SettleRunWithEvents(ctx, s)
+	if err == nil {
+		o.publish(append(slices.Clone(s.Events), evs...))
+	}
+	return settled, err
+}
+
+func queuedEvent(r *model.Run) *model.Event {
+	return &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunQueued, Data: r.ResumeOf}
+}
+
+// undelivered is what runID leaves behind when its runner finished it, having taken the input up to
+// lastInput: the run to queue for the messages past it (nil: none, or the run is settled, or its
+// sandbox is going away). failed: the harness crashed, and what was written to it since it last
+// confirmed a message may be lost with it.
+func (o *Orchestrator) undelivered(ctx context.Context, sandboxID, runID string, lastInput int64, failed bool) (l left, err error) {
+	r, err := o.Store.GetRun(ctx, runID)
+	if err != nil {
+		return l, err
+	}
+	if r.SandboxID != sandboxID {
+		return l, store.ErrNotFound
+	}
+	if r.Status != model.RunQueued && r.Status != model.RunRunning {
+		return l, nil
+	}
+	sb, err := o.Store.GetSandbox(ctx, sandboxID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && sb.Status == model.StatusDeleting {
+		return l, nil
+	}
+	if err != nil {
+		return l, err
+	}
+	from := lastInput
+	if failed && r.InputTaken != nil {
+		from = min(from, *r.InputTaken)
+	}
+	evs, err := o.inputsAfter(ctx, r, from)
+	if err != nil {
+		return l, err
+	}
+	var unsure []int64
+	for len(evs) > 0 && evs[0].ID <= lastInput {
+		unsure, evs = append(unsure, evs[0].ID), evs[1:]
+	}
+	if len(unsure) > 0 {
+		l.say(r, harness.Unconfirmed, "The agent's process ended before it confirmed these messages: it may not have received them. They are not sent again.", unsure)
+	}
+	l.next = carrying(r, evs)
+	return l, nil
+}
+
+// inputsAfter is every input event of the run past id after, in order.
+func (o *Orchestrator) inputsAfter(ctx context.Context, r *model.Run, after int64) (out []*model.Event, err error) {
+	for {
+		evs, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: r.SandboxID, RunID: r.ID, Types: []string{model.EventInput}, AfterID: after, Limit: 500})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, evs...)
 		if len(evs) < 500 {
-			break
+			return out, nil
 		}
+		after = evs[len(evs)-1].ID
 	}
-	if len(texts) == 0 {
-		return nil, nil
+}
+
+// carrying is the run to queue after r for the messages evs, nil when there are none. It is dated by
+// the first of them: it runs before what was queued after that message.
+func carrying(r *model.Run, evs []*model.Event) *model.Run {
+	if len(evs) == 0 {
+		return nil
 	}
+	texts := make([]string, len(evs))
+	for i, e := range evs {
+		texts[i] = e.Data
+	}
+	at := evs[0].At
 	if !at.After(r.CreatedAt) {
 		at = r.CreatedAt.Add(time.Millisecond) // the clocks of two replicas: the next run is the later one
 	}
-	return &model.Run{ID: undeliveredID(runID), SandboxID: sandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: joinMessages(texts),
-		Status: model.RunQueued, CreatedAt: at, ResumeOf: runID, Session: r.Session, Mode: model.RunMessage}, nil
+	return &model.Run{ID: undeliveredID(r.ID), SandboxID: r.SandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: joinMessages(texts),
+		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage}
 }
 
 // joinMessages makes one message of several, their attached files listed together at its end,

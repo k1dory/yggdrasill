@@ -446,13 +446,20 @@ func cloneRun(r *model.Run) *model.Run {
 	return &c
 }
 
+// newRun is a run as it is stored first: none of its input was handed out.
+func newRun(r *model.Run) *model.Run {
+	c := cloneRun(r)
+	c.InputOffered = raised(c.InputOffered, 0)
+	return c
+}
+
 func (m *Memory) CreateRun(_ context.Context, r *model.Run) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, dup := m.runs[r.ID]; dup {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
-	m.runs[r.ID] = cloneRun(r)
+	m.runs[r.ID] = newRun(r)
 	return nil
 }
 
@@ -1984,12 +1991,16 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 	if !slices.Contains(s.From, r.Status) {
 		return nil, ErrConflict
 	}
+	if s.Leave != nil {
+		next, evs := s.Leave(cloneRun(r), m.inputNotTakenLocked(r))
+		s.Next, s.Events = next, append(slices.Clone(s.Events), evs...)
+	}
 	if s.Next != nil && m.runs[s.Next.ID] != nil {
 		return nil, fmt.Errorf("queue the run after %s: run %s exists", s.RunID, s.Next.ID)
 	}
 	undo := m.undoFor(r, "")
 	if s.Next != nil {
-		m.runs[s.Next.ID] = cloneRun(s.Next)
+		m.runs[s.Next.ID] = newRun(s.Next)
 	}
 	r.Status, r.ExitCode, r.FinishedAt = s.To, s.ExitCode, &s.FinishedAt
 	if s.Usage != nil {
@@ -2179,7 +2190,7 @@ func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event)
 	if _, dup := m.runs[r.ID]; dup {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
-	m.runs[r.ID] = cloneRun(r)
+	m.runs[r.ID] = newRun(r)
 	m.nextEvent++
 	e.ID = m.nextEvent
 	if e.At.IsZero() {

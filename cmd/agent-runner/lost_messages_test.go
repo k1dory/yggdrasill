@@ -89,6 +89,14 @@ func (s *conversationServer) said(text string) bool {
 // serveConversation runs a stream-json harness (a shell script) against s until its run is finished.
 func serveConversation(t *testing.T, s *conversationServer, script, idle string) http.Header {
 	t.Helper()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	return serveConversationAt(t, s, srv, script, idle)
+}
+
+// serveConversationAt is serveConversation with s behind srv.
+func serveConversationAt(t *testing.T, s *conversationServer, srv *httptest.Server, script, idle string) http.Header {
+	t.Helper()
 	_, _, _ = setupACP(t, "")
 	t.Setenv("ACP_FAKE_AGENT", "")
 	t.Setenv("SANDBOX_MCP_SERVERS", "")
@@ -100,11 +108,10 @@ func serveConversation(t *testing.T, s *conversationServer, script, idle string)
 	if s.run.ID == "" {
 		s.run = model.Run{ID: "run_talk", Task: "first", Attempt: 1}
 	}
-	srv := httptest.NewServer(s)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { serveRuns(ctx, &client{base: srv.URL, http: srv.Client()}); close(done) }()
-	defer func() { cancel(); <-done; srv.Close() }()
+	defer func() { cancel(); <-done }()
 	select {
 	case h := <-s.result:
 		return h

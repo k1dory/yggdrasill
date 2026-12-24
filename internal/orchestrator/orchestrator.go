@@ -790,18 +790,19 @@ func (o *Orchestrator) sleep(ctx context.Context, id string, force bool) (*model
 	}
 	// Without force, "no run in progress" is decided under the claim lock, together with the move
 	// to stopping (see stopPodIf).
-	return o.stopPodIf(ctx, id, model.StatusSleeping, !force)
+	return o.stopPodIf(ctx, id, model.StatusSleeping, !force, false)
 }
 
 // stopPod takes a pod down whatever it is executing; see stopPodIf.
 func (o *Orchestrator) stopPod(ctx context.Context, id string, final model.SandboxStatus) (*model.Sandbox, error) {
-	return o.stopPodIf(ctx, id, final, false)
+	return o.stopPodIf(ctx, id, final, false, false)
 }
 
 // stopPodIf takes a pod down (status stopping → final), retires its identity and cancels a run
 // that was executing. final is sleeping, or waking when a new pod follows at once. With idle,
-// the stop happens only while no run executes (errRunInProgress otherwise).
-func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.SandboxStatus, idle bool) (*model.Sandbox, error) {
+// the stop happens only while no run executes (errRunInProgress otherwise). With interrupt the run
+// is cancelled, and its runner told, before the pod is deleted rather than after.
+func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.SandboxStatus, idle, interrupt bool) (*model.Sandbox, error) {
 	// Only a sandbox that has (or is getting) a pod can be stopped, and only by one writer: a
 	// second stopper, or a stop racing a sleep on another replica, gets ErrConflict here.
 	sb, err := o.toStopping(ctx, id, idle)
@@ -816,6 +817,11 @@ func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.San
 	// up must not leave the pod running behind a record that says stopping.
 	ctx, cancel := o.detached(ctx)
 	defer cancel()
+	if interrupt {
+		if err := o.cancelRunning(ctx, id, sb, &model.Event{SandboxID: id, Type: model.EventRunCancel}); err != nil {
+			o.Log.Error("interrupt run", "component", "orchestrator", "kind", "stop", "sandbox_id", id, "err", err) // cancelled below
+		}
+	}
 	if err := o.Runtime.DeletePod(ctx, sb); err != nil {
 		o.fail(ctx, id, model.StatusStopping, "delete pod: "+err.Error())
 		return nil, fmt.Errorf("%w: delete pod: %v", ErrRuntime, err)
@@ -897,7 +903,9 @@ func (o *Orchestrator) detached(ctx context.Context) (context.Context, context.C
 // elsewhere and the run now executing belongs to a replacement pod). Status, not revision:
 // other writes bump the revision of a stopping sandbox, and a newer stop of it wants its run
 // cancelled just the same.
-func (o *Orchestrator) cancelRunning(ctx context.Context, id string, fence *model.Sandbox) error {
+//
+// The messages the run accepted and its agent never got go to the next run (leftBy).
+func (o *Orchestrator) cancelRunning(ctx context.Context, id string, fence *model.Sandbox, before ...*model.Event) error {
 	r, err := o.Store.RunningRun(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -907,20 +915,18 @@ func (o *Orchestrator) cancelRunning(ctx context.Context, id string, fence *mode
 	}
 	// The status and run.finished are one write: a crash between them cannot leave a cancelled
 	// run that its watchers never see end.
-	evs := []*model.Event{{SandboxID: id, RunID: r.ID, Type: model.EventRunDone, Data: string(model.RunCancelled)}}
+	for _, e := range before {
+		e.RunID = r.ID
+	}
 	settle := store.Settle{RunID: r.ID, From: []model.RunStatus{model.RunRunning},
-		To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: time.Now(), Events: evs}
+		To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: time.Now(), Events: before}
 	if fence != nil {
 		settle.Sandbox = &store.SandboxFence{ID: fence.ID, Status: fence.Status}
 	}
-	if _, err := o.Store.SettleRunWithEvents(ctx, settle); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			return nil // settled by its runner or a cancel meanwhile, or the stop moved on (ErrFenced)
-		}
+	if _, err := o.settleLeaving(ctx, r, settle, true); err != nil && !errors.Is(err, store.ErrConflict) {
 		return fmt.Errorf("cancel run %s: %w", r.ID, err)
 	}
-	o.publish(evs)
-	return nil
+	return nil // or settled by its runner or a cancel meanwhile, or the stop moved on (ErrFenced)
 }
 
 // Wake starts a pod for a sleeping sandbox. Idempotent for waking/running.
@@ -1099,7 +1105,13 @@ func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string)
 		return fmt.Errorf("%w: a text-mode harness takes no input during a run; send it as a message (it becomes the next run)", ErrConflict)
 	}
 	o.Touch(ctx, sandboxID)
-	return o.emit(ctx, model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text})
+	// Only while the run takes messages: a stop or a cancel settles it without conversationLock.
+	e := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text}
+	if err := o.Store.AppendRunInput(ctx, e); err != nil {
+		return err
+	}
+	o.publish([]*model.Event{e})
+	return nil
 }
 
 // NextRun is NextRunFor a caller that does not name itself: its claims are never handed out again.
@@ -1271,22 +1283,23 @@ func (o *Orchestrator) FinishRunAttempt(ctx context.Context, sandboxID, runID st
 // in the same write; conversationLock keeps a message from being accepted in between.
 func (o *Orchestrator) finishRunResult(ctx context.Context, sandboxID, runID string, res RunResult) error {
 	if res.LastInput == nil {
-		return o.finishRunAttempt(ctx, sandboxID, runID, res.Attempt, res.ExitCode, res.Usage, nil)
+		return o.finishRunAttempt(ctx, sandboxID, runID, res.Attempt, res.ExitCode, res.Usage, left{})
 	}
 	return o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
-		next, err := o.undelivered(ctx, sandboxID, runID, *res.LastInput)
+		l, err := o.undelivered(ctx, sandboxID, runID, *res.LastInput, res.ExitCode != 0)
 		if err != nil {
 			return err
 		}
-		return o.finishRunAttempt(ctx, sandboxID, runID, res.Attempt, res.ExitCode, res.Usage, next)
+		return o.finishRunAttempt(ctx, sandboxID, runID, res.Attempt, res.ExitCode, res.Usage, l)
 	})
 }
 
 // finishRunAttempt settles the run. usage, if given, is the harness's own total and
 // overrides whatever was parsed from the output stream. The result and run.finished are one
 // write. attempt > 0 refuses (store.ErrStaleAttempt) an attempt the run has been handed out
-// past. next, if given, is queued with it. A rollout deferred until the run ended is applied right after.
-func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID string, attempt, exitCode int, usage *model.Usage, next *model.Run) error {
+// past. What the run leaves behind (l) is queued and said with it. A rollout deferred until the run
+// ended is applied right after.
+func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID string, attempt, exitCode int, usage *model.Usage, l left) error {
 	r, err := o.Store.GetRun(ctx, runID)
 	if err != nil {
 		return err
@@ -1301,12 +1314,12 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 	if exitCode != 0 {
 		to = model.RunFailed
 	}
-	evs := []*model.Event{{SandboxID: sandboxID, RunID: runID, Type: model.EventRunDone, Data: string(to)}}
-	if next != nil {
-		evs = append(evs, &model.Event{SandboxID: sandboxID, RunID: next.ID, Type: model.EventRunQueued, Data: next.ResumeOf})
+	evs := append(l.lines, &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventRunDone, Data: string(to)})
+	if l.next != nil {
+		evs = append(evs, queuedEvent(l.next))
 	}
 	r, err = o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: runID, From: []model.RunStatus{model.RunQueued, model.RunRunning},
-		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: evs, Next: next})
+		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: evs, Next: l.next})
 	if errors.Is(err, store.ErrStaleAttempt) {
 		return err
 	}
@@ -1323,7 +1336,7 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 	if err != nil {
 		return err
 	}
-	if next != nil {
+	if l.next != nil {
 		o.Touch(ctx, sandboxID)
 	}
 	o.publish(evs)
@@ -1349,7 +1362,7 @@ func (o *Orchestrator) applyPending(ctx context.Context, id string) {
 		return
 	}
 	o.Log.Info("applying deferred rollout", "id", id, "from", sb.AgentVersion, "to", sb.DesiredVersion)
-	if _, err := o.stopPodIf(ctx, id, model.StatusWaking, true); err != nil && !errors.Is(err, ErrConflict) {
+	if _, err := o.stopPodIf(ctx, id, model.StatusWaking, true, false); err != nil && !errors.Is(err, ErrConflict) {
 		o.Log.Error("deferred rollout", "component", "orchestrator", "kind", "rollout", "sandbox_id", id, "err", err)
 	}
 }
@@ -1369,7 +1382,8 @@ func (o *Orchestrator) RecordEgress(ctx context.Context, sandboxID string, allow
 }
 
 // CancelRun stops a queued or running run. A running run is cancelled by telling the agent
-// through a run.cancel event and marking the run; the runner exits the harness.
+// through a run.cancel event and marking the run; the runner exits the harness. Its messages the
+// agent never got are not sent again: a person stopped this. The conversation says so.
 func (o *Orchestrator) CancelRun(ctx context.Context, sandboxID, runID string) (*model.Run, error) {
 	r, err := o.Store.GetRun(ctx, runID)
 	if err != nil || r.SandboxID != sandboxID {
@@ -1384,25 +1398,22 @@ func (o *Orchestrator) CancelRun(ctx context.Context, sandboxID, runID string) (
 	}
 	// The status and the command the runner acts on are one write: a cancelled run always
 	// has its run.cancel.
-	evs := []*model.Event{
-		{SandboxID: sandboxID, RunID: runID, Type: model.EventRunCancel},
-		{SandboxID: sandboxID, RunID: runID, Type: model.EventRunDone, Data: string(model.RunCancelled)},
-	}
-	settled, err := o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: runID, From: []model.RunStatus{model.RunQueued, model.RunRunning},
-		To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: time.Now(), Events: evs})
+	evs := []*model.Event{{SandboxID: sandboxID, RunID: runID, Type: model.EventRunCancel}}
+	settled, err := o.settleLeaving(ctx, r, store.Settle{RunID: runID, From: []model.RunStatus{r.Status},
+		To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: time.Now(), Events: evs}, false)
 	if errors.Is(err, store.ErrConflict) {
-		// Finished or cancelled by another writer since the read: that outcome stands.
-		cur, err := o.Store.GetRun(ctx, runID)
-		if err == nil && cur.Status == model.RunCancelled {
-			err = o.EnsureCancelDelivered(ctx, cur)
+		// Claimed, finished or cancelled by another writer since the read: a claimed run is
+		// cancelled as such, an outcome stands.
+		cur, gerr := o.Store.GetRun(ctx, runID)
+		if gerr == nil && r.Status == model.RunQueued && cur.Status == model.RunRunning {
+			return o.CancelRun(ctx, sandboxID, runID)
 		}
-		return cur, err
+		if gerr == nil && cur.Status == model.RunCancelled {
+			gerr = o.EnsureCancelDelivered(ctx, cur)
+		}
+		return cur, gerr
 	}
-	if err != nil {
-		return nil, err
-	}
-	o.publish(evs)
-	return settled, nil
+	return settled, err
 }
 
 // RolloutRequest is the input of POST /rollouts: move agents to another version.
@@ -1568,7 +1579,7 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 	}
 	if err != nil {
 		// Idle when read; the restart decides again, under the claim lock, before it stops anything.
-		_, err := o.stopPodIf(ctx, sb.ID, model.StatusWaking, true)
+		_, err := o.stopPodIf(ctx, sb.ID, model.StatusWaking, true, false)
 		var notBegun stopNotBegun
 		if !errors.Is(err, errRunInProgress) && errors.As(err, &notBegun) {
 			// Nothing was stopped (the locked re-check could not read the runs, or another writer
@@ -1598,13 +1609,16 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 	}
 	// Forced: interrupt, replace the pod, then queue the continuation. The order matters: the
 	// resume run is created only after the old pod's identity is retired, so the dying runner
-	// cannot claim it; NextRun also refuses claims while the sandbox is not running.
-	if _, err := o.CancelRun(ctx, sb.ID, r.ID); err != nil {
-		item.Mode, item.Reason = "skipped", "cancel run: "+err.Error()
-		return item
-	}
-	if _, err := o.stopPod(ctx, sb.ID, model.StatusWaking); err != nil {
+	// cannot claim it. The run that carries the messages the interrupted one never took is queued
+	// with the interruption, once the sandbox is stopping: NextRun refuses claims then.
+	if _, err := o.stopPodIf(ctx, sb.ID, model.StatusWaking, false, true); err != nil {
 		item.Reason = "restart failed: " + err.Error()
+		var notBegun stopNotBegun
+		if errors.As(err, &notBegun) {
+			// Nothing was interrupted: the desired version stays set, applied when running and idle.
+			record(model.RolloutDeferred, r.ID, "")
+			return item
+		}
 	}
 	var resumeID string
 	if resume {
@@ -1824,12 +1838,9 @@ func (o *Orchestrator) forgetStop(id string) {
 // its stale observation. A run settled by its runner or a cancel meanwhile is nil.
 func (o *Orchestrator) failRun(ctx context.Context, fence store.SandboxFence, r *model.Run, reason string) error {
 	// The status, the reason and run.finished are one write.
-	evs := []*model.Event{
-		{SandboxID: fence.ID, RunID: r.ID, Type: model.EventRunOutput, Data: "[control plane] run lost: " + reason},
-		{SandboxID: fence.ID, RunID: r.ID, Type: model.EventRunDone, Data: string(model.RunFailed)},
-	}
-	if _, err := o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: r.ID, From: []model.RunStatus{model.RunRunning},
-		To: model.RunFailed, ExitCode: -1, FinishedAt: time.Now(), Events: evs, Sandbox: &fence}); err != nil {
+	evs := []*model.Event{{SandboxID: fence.ID, RunID: r.ID, Type: model.EventRunOutput, Data: "[control plane] run lost: " + reason}}
+	if _, err := o.settleLeaving(ctx, r, store.Settle{RunID: r.ID, From: []model.RunStatus{model.RunRunning},
+		To: model.RunFailed, ExitCode: -1, FinishedAt: time.Now(), Events: evs, Sandbox: &fence}, true); err != nil {
 		if errors.Is(err, store.ErrFenced) {
 			return err
 		}
@@ -1839,7 +1850,6 @@ func (o *Orchestrator) failRun(ctx context.Context, fence store.SandboxFence, r 
 		}
 		return nil // settled by its runner or a cancel meanwhile
 	}
-	o.publish(evs)
 	return nil
 }
 

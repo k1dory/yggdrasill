@@ -62,7 +62,7 @@ func ParseMessage(line string) (role, text string) {
 			return "assistant", strings.TrimSpace(l.Text)
 		case l.Type == ACPToolCall && l.Title != "":
 			return "tool", l.Title
-		case l.Type == ACPSessionReset && l.Text != "":
+		case (l.Type == ACPSessionReset || l.Type == ACPUndelivered) && l.Text != "":
 			return RoleSystem, l.Text
 		}
 		return "", ""

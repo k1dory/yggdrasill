@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -621,7 +622,7 @@ func (p *Postgres) DeleteSandbox(ctx context.Context, id string) error {
 const runCols = `id, sandbox_id, tenant, slug, task, status, exit_code, created_at, started_at, finished_at,
 	model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns,
 	agent_version, resume_of, session, agent_ref, agent_revision, environment_ref, environment_revision, mode,
-	attempt, claimed_by, claim_acked`
+	attempt, claimed_by, claim_acked, input_offered, input_taken`
 
 func scanRun(row pgx.Row) (*model.Run, error) {
 	var r model.Run
@@ -629,7 +630,7 @@ func scanRun(row pgx.Row) (*model.Run, error) {
 	err := row.Scan(&r.ID, &r.SandboxID, &r.Tenant, &r.Slug, &r.Task, &r.Status, &r.ExitCode, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&u.Model, &u.InputTokens, &u.OutputTokens, &u.CacheRead, &u.CacheWrite, &u.CostUSD, &u.Turns,
 		&r.AgentVersion, &r.ResumeOf, &r.Session, &r.AgentRef, &r.AgentRevision, &r.EnvironmentRef, &r.EnvironmentRevision, &r.Mode,
-		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked)
+		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -645,11 +646,11 @@ func (p *Postgres) CreateRun(ctx context.Context, r *model.Run) error {
 
 func createRunIn(ctx context.Context, db pgExec, r *model.Run) error {
 	u := r.Usage
-	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
 		r.ID, r.SandboxID, r.Tenant, r.Slug, r.Task, r.Status, r.ExitCode, r.CreatedAt, r.StartedAt, r.FinishedAt,
 		u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns,
 		r.AgentVersion, r.ResumeOf, r.Session, r.AgentRef, r.AgentRevision, r.EnvironmentRef, r.EnvironmentRevision, r.Mode,
-		r.Attempt, r.ClaimedBy, r.ClaimAcked)
+		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken)
 	if uniqueViolation(err) {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
@@ -2276,6 +2277,14 @@ func (p *Postgres) SettleRunWithEvents(ctx context.Context, s Settle) (*model.Ru
 		}
 		if err != nil {
 			return err
+		}
+		if s.Leave != nil {
+			input, err := inputNotTakenTx(ctx, tx, r)
+			if err != nil {
+				return err
+			}
+			next, evs := s.Leave(r, input)
+			s.Next, s.Events = next, append(slices.Clone(s.Events), evs...)
 		}
 		out = r
 		if s.Next != nil {

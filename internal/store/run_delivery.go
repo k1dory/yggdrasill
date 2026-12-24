@@ -17,6 +17,7 @@ import (
 // fails, leaves either all of it or none, so an acknowledged batch always carries its usage, a
 // settled run always carries its events, and a retry finds exactly what was committed.
 type RunDelivery interface {
+	RunInputs
 	// AppendRunOutput stores a batch of output lines of a run with the usage and session they
 	// carry, in one transaction. With a BatchID, the batch's progress is recorded in the same
 	// transaction and a repeated call (a retry after a lost response, on any replica, even
@@ -126,6 +127,10 @@ type Settle struct {
 	// Next, when set, is a run queued in the same transaction, only when RunID moved: what the
 	// settled run left for the next one. Its run.queued is one of Events.
 	Next *model.Run
+	// Leave, when set, decides Next and the events that follow Events from the run and its input
+	// past InputTaken, read in the same transaction: no message can reach the run, or its runner,
+	// after that. It must not use the store.
+	Leave func(r *model.Run, input []*model.Event) (next *model.Run, events []*model.Event)
 	// Sandbox, when set: only while the run's sandbox is still in this status (and at this
 	// revision, unless 0; ErrFenced otherwise), checked in the same transaction and held against a concurrent
 	// change of the sandbox until the commit. A stop cancels the run of the pod it stopped,

@@ -44,7 +44,7 @@ type client struct {
 	// traces: run id → the run's span (trace.go), sent as traceparent with every call about it.
 	traces sync.Map
 	// inputs: run id → *inputLog, what its harness took of its input (input_log.go), sent as
-	// X-Run-Last-Input with the run's result.
+	// X-Run-Input-Taken with every call and X-Run-Last-Input with the run's result.
 	inputs sync.Map
 }
 
@@ -62,8 +62,11 @@ func (c *client) stampRun(req *http.Request) {
 	if sc, ok := c.traces.Load(id); ok {
 		injectTrace(req, sc.(trace.SpanContext))
 	}
-	if l, ok := c.inputs.Load(id); ok && action == "finish" {
-		req.Header.Set("X-Run-Last-Input", fmt.Sprint(l.(*inputLog).last()))
+	if l, ok := c.inputs.Load(id); ok {
+		req.Header.Set("X-Run-Input-Taken", fmt.Sprint(l.(*inputLog).taken()))
+		if action == "finish" {
+			req.Header.Set("X-Run-Last-Input", fmt.Sprint(l.(*inputLog).last()))
+		}
 	}
 }
 
@@ -857,9 +860,13 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 		}
 	}()
 
+	taken := c.inputLog(run.ID)
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); streamOutput(ctx, c, run.ID, stdout, chat.sawLine) }()
+	go func() {
+		defer wg.Done()
+		streamOutput(ctx, c, run.ID, stdout, func(l string) { chat.sawLine(l); taken.sawLine(l) })
+	}()
 	go func() { defer wg.Done(); forwardInput(runCtx, c, run.ID, stdinSink{stdin, chat.mode}, cancel, chat) }()
 	w.stop() // forwardInput reads the input from its start: a cancel since is its
 
@@ -911,7 +918,7 @@ func watchCancel(ctx context.Context, c *client, runID string) *runWatch {
 		var after int64
 		for watch.Err() == nil {
 			var evs []model.Event
-			code, err := c.do(watch, http.MethodGet, fmt.Sprintf("/agent/runs/%s/input?after=%d&wait=30s", runID, after), nil, &evs)
+			code, err := c.do(watch, http.MethodGet, fmt.Sprintf("/agent/runs/%s/input?after=%d&wait=30s&watch=1", runID, after), nil, &evs)
 			if code == http.StatusConflict {
 				fmt.Println("agent-runner: the run was handed out again: this attempt stops")
 				cancel(errRunCancelled)
@@ -1163,6 +1170,8 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 				known = 1
 			}
 			path += fmt.Sprintf("&queued=%d", known) // answered at once when this changes
+		} else if closed {
+			path += "&watch=1" // only a cancel matters: a message is not handed out to be dropped
 		}
 		var evs []model.Event
 		header, code, err := c.doHeader(ctx, http.MethodGet, path, nil, &evs)

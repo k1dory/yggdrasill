@@ -398,11 +398,19 @@ restarts and replicas and needs no second store. Each turn is `{id, run_id, role
 | `user`      | `run.queued` (the task or the message a run was created with), `input` events    |
 | `assistant` | text blocks of Claude Code `assistant` lines; Codex `agent_message` items        |
 | `tool`      | tool calls (`tool_use` blocks): the tool name                                    |
-| `system`    | run boundaries: `run done` / `run failed` / `run cancelled`, a rollout resume, a run that carries messages the previous one never took; `acp.session_reset` (in `data`): the earlier session could not be continued and the agent started a new one |
+| `system`    | run boundaries: `run done` / `run failed` / `run cancelled`, a rollout resume, a run that carries messages the previous one never took; `acp.session_reset` (in `data`): the earlier session could not be continued and the agent started a new one; `acp.undelivered` (in `data`): messages the agent did not get, or may not have (below) |
 | `log`       | any other harness output line, only with `?raw=true`                             |
 
 `id` is the event the turn came from; `?after=<id>` and the SSE `Last-Event-ID` continue from
 there, and `X-Next-Cursor` on a page is the last event scanned (turns are a subset of events).
+
+An accepted message (202) outlives the run it was sent to. When the pod goes away (a forced sleep, a
+rollout, a lost node), the messages that never reached the runner become the next run. A sandbox left
+asleep runs it at its next wake; the next message wakes it. What was handed to the runner but not
+confirmed by the agent is not sent again, since it might arrive twice: the conversation gets
+`acp.undelivered` with `outcome: unconfirmed` and the ids of those turns in `messages` (none when the
+runner is of a release that does not say). A run cancelled by a person is not carried on: what the
+agent never got is named with `outcome: unprocessed`.
 
 ## Workspace files
 

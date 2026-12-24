@@ -391,6 +391,13 @@ CREATE TABLE IF NOT EXISTS events_pruned (
     PRIMARY KEY (sandbox_id, type)
 );
 
+-- step 15: how far a run's input got
+-- The last input event handed to the run's runner, and the last its harness took as the runner
+-- reports it. When the pod goes away, the messages past the first go to the next run and those in
+-- between are shown as unconfirmed. NULL: a run from before this step, or an older runner.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS input_offered bigint;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS input_taken bigint;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

@@ -164,6 +164,22 @@ func (g *Gateway) runCall(w http.ResponseWriter, r *http.Request, id *identity.I
 		writeOrchErr(w, err)
 		return nil, 0, false
 	}
+	// What its harness took of the run's input comes with every call: should the pod go away, the
+	// messages after it are known. A value that cannot be recorded fails the call: it is retried.
+	if h := r.Header.Get("X-Run-Input-Taken"); h != "" {
+		n, err := strconv.ParseInt(h, 10, 64)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("X-Run-Input-Taken must be an input event id, or 0"))
+			return nil, 0, false
+		}
+		if run.InputTaken == nil || *run.InputTaken < n {
+			if err := g.Orch.Store.TakeRunInputs(r.Context(), run.ID, n); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return nil, 0, false
+			}
+			run.InputTaken = &n
+		}
+	}
 	return run, attempt, true
 }
 
@@ -267,6 +283,18 @@ func (g *Gateway) pollInput(w http.ResponseWriter, r *http.Request, id *identity
 	// run for the whole idle period. Read before the events, so the answer that brings the news
 	// also brings every message sent before it.
 	known := r.URL.Query().Get("queued")
+	// A runner that gives its harness no messages (before it started, after its input closed) asks
+	// for the cancel only (?watch=1): the messages stay on record as never handed out.
+	types := []string{model.EventInput, model.EventReply, model.EventRunCancel, model.EventRunClose}
+	if r.URL.Query().Get("watch") == "1" {
+		types = []string{model.EventRunCancel}
+	} else if run.InputOffered == nil || *run.InputOffered < after {
+		// Handed out by a replica of an older release, which records nothing.
+		if err := g.Orch.Store.OfferRunInputs(r.Context(), run.ID, after); err != nil && !errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
 	queued := false
 	deadline := time.Now().Add(waitParam(r))
 	for {
@@ -283,10 +311,28 @@ func (g *Gateway) pollInput(w http.ResponseWriter, r *http.Request, id *identity
 		// Type and run scope are both applied in the store, before LIMIT: events of other runs
 		// in this sandbox cannot fill the page and hide ours.
 		out, err := g.Orch.Store.QueryEvents(r.Context(), store.Filter{SandboxID: id.SandboxID, AfterID: after,
-			Types: []string{model.EventInput, model.EventReply, model.EventRunCancel, model.EventRunClose}, RunScope: run.ID, Limit: 200})
+			Types: types, RunScope: run.ID, Limit: 200})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		var last int64 // the newest message in the answer
+		for _, e := range out {
+			if e.Type == model.EventInput {
+				last = e.ID
+			}
+		}
+		if last > 0 {
+			err := g.Orch.Store.OfferRunInputs(r.Context(), run.ID, last)
+			if errors.Is(err, store.ErrConflict) {
+				// The run is settled: its messages went to the next run, or were given up.
+				types = []string{model.EventReply, model.EventRunCancel, model.EventRunClose}
+				continue
+			}
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
 		if out == nil {
 			out = []*model.Event{}

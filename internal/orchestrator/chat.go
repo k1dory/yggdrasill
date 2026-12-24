@@ -87,12 +87,15 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.
 			}
 		}
 	}
+	// A run waiting in a sandbox without a pod (it carries what a stopped run never took) starts
+	// with this message.
+	asleep := sb.Status == model.StatusSleeping || sb.Status == model.StatusError
 	if active != nil && !o.streamsInput(sb) {
 		if newest.Status == model.RunQueued {
 			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text)
 			if err == nil {
 				o.Touch(ctx, sandboxID)
-				return r, DeliveredInput, false, nil
+				return r, DeliveredInput, asleep, nil
 			}
 			if !errors.Is(err, store.ErrConflict) {
 				return nil, "", false, err
@@ -127,7 +130,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.
 		if err := o.input(ctx, sandboxID, active.ID, text); err != nil {
 			return nil, "", false, err
 		}
-		return active, DeliveredInput, false, nil
+		return active, DeliveredInput, asleep, nil
 	}
 	if last != nil {
 		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage})
@@ -286,7 +289,7 @@ func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[stri
 		}
 		if r.ResumeOf != "" && r.ID == undeliveredID(r.ResumeOf) {
 			// Its messages are in the conversation already, as the input events they came in as.
-			m.Role, m.Text = model.RoleSystem, "the conversation closed before the agent took the last message; it continues in this run (after run "+r.ResumeOf+")"
+			m.Role, m.Text = model.RoleSystem, "run "+r.ResumeOf+" ended before the agent took the last message; it continues in this run"
 			return m, true
 		}
 		m.Role, m.Text = model.RoleUser, r.Task
