@@ -429,6 +429,21 @@ type Message struct {
 	// what a client needs to show the request and answer it, or to list the agent's commands.
 	// On a system turn, the acp.session_reset line: the earlier session could not be continued.
 	Data json.RawMessage `json:"data,omitempty"`
+	// MessageKey is the key under which the text of an assistant turn was streamed while it was
+	// written (MessagePartial): the turn replaces that draft.
+	MessageKey string `json:"message_key,omitempty"`
+}
+
+// MessagePartial is the data of an `event: partial` frame of messages/stream: Text continues the
+// draft MessageKey after its first Offset characters (Unicode code points); Offset 0 starts it anew. Done:
+// nothing is being written any more, and the finished turn, if there is one, came before this.
+type MessagePartial struct {
+	RunID      string `json:"run_id"`
+	MessageKey string `json:"message_key"`
+	Kind       string `json:"kind"` // message | thought
+	Offset     int    `json:"offset"`
+	Text       string `json:"text"`
+	Done       bool   `json:"done,omitempty"`
 }
 
 // Message roles.
@@ -696,6 +711,8 @@ const (
 	EventEgressOK  = "egress.allow" // data: Egress JSON
 	EventEgressDen = "egress.deny"
 	EventRollout   = "rollout" // data: Rollout JSON
+	// EventRunPartial is never stored: it tells the replicas that the draft of a run of the sandbox changed.
+	EventRunPartial = "run.partial"
 )
 
 // Instance is one issued agent identity: a certificate bound to one pod incarnation.

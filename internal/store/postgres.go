@@ -394,7 +394,8 @@ const eventsChannel = "agent_sandbox_events"
 
 // ListenEvents feeds events appended by any replica to fn, in id order, until ctx ends.
 // NOTIFY wakes the loop; the query by id guarantees nothing is skipped or duplicated even
-// when notifications coalesce or the connection is replaced. ready is called once the starting
+// when notifications coalesce or the connection is replaced. A draft that changed (PutRunPartial)
+// comes as an EventRunPartial without id. ready is called once the starting
 // cursor is known (see EventListener).
 func (p *Postgres) ListenEvents(ctx context.Context, ready func(), fn func(e *model.Event)) {
 	listenLoop(ctx, func(ctx context.Context) (int64, error) {
@@ -451,10 +452,12 @@ func (p *Postgres) listenOnce(ctx context.Context, last *int64, fn func(e *model
 		defer cancel()
 		_ = conn.Close(cctx)
 	}()
-	if _, err := conn.Exec(ctx, `LISTEN `+eventsChannel); err != nil {
+	if _, err := conn.Exec(ctx, `LISTEN `+eventsChannel+`; LISTEN `+partialsChannel); err != nil {
 		return err
 	}
+	var drained time.Time
 	drain := func() error {
+		drained = time.Now()
 		for {
 			evs, err := p.QueryEvents(ctx, Filter{AfterID: *last, Limit: 500})
 			if err != nil {
@@ -475,13 +478,19 @@ func (p *Postgres) listenOnce(ctx context.Context, last *int64, fn func(e *model
 	for {
 		// A timeout keeps the loop polling slowly even if a NOTIFY is lost.
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		_, err := conn.WaitForNotification(wctx)
+		n, err := conn.WaitForNotification(wctx)
 		cancel()
 		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if n != nil && n.Channel == partialsChannel {
+			fn(&model.Event{SandboxID: n.Payload, Type: model.EventRunPartial})
+			if time.Since(drained) < 30*time.Second {
+				continue // nothing was appended to the log
+			}
 		}
 		if err := drain(); err != nil {
 			return err
@@ -2216,6 +2225,9 @@ func (p *Postgres) AppendRunOutput(ctx context.Context, b *OutputBatch) (*Output
 				ON CONFLICT (key) DO UPDATE SET status=EXCLUDED.status, created_at=now()`, legacyBatchKey(b.RunID, b.BatchID), len(b.Lines)); err != nil {
 				return err
 			}
+		}
+		if err := finishPartialsTx(ctx, tx, b.SandboxID, b.RunID, batchMessages(rest)); err != nil {
+			return err
 		}
 		// The events last: they take the events lock, held to the commit.
 		at := time.Now()

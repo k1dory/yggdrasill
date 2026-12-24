@@ -45,6 +45,7 @@ func (g *Gateway) routes() *routeMux {
 	mux.HandleFunc("GET /crl.pem", g.crl)
 	mux.HandleFunc("GET /agent/runs/next", g.agent(g.nextRun))
 	mux.HandleFunc("POST /agent/runs/{run}/events", g.agent(g.appendOutput))
+	mux.HandleFunc("POST /agent/runs/{run}/partial", g.agent(g.partial))
 	mux.HandleFunc("GET /agent/runs/{run}/input", g.agent(g.pollInput))
 	mux.HandleFunc("POST /agent/runs/{run}/finish", g.agent(g.finish))
 	mux.HandleFunc("GET /agent/fs/requests", g.agent(g.fsRequests))

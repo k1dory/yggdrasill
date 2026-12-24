@@ -18,6 +18,7 @@ import (
 // settled run always carries its events, and a retry finds exactly what was committed.
 type RunDelivery interface {
 	RunInputs
+	RunPartials
 	// AppendRunOutput stores a batch of output lines of a run with the usage and session they
 	// carry, in one transaction. With a BatchID, the batch's progress is recorded in the same
 	// transaction and a repeated call (a retry after a lost response, on any replica, even
@@ -76,6 +77,7 @@ type OutputLine struct {
 	Usage      *model.Usage // nil: the line carries none
 	UsageTotal bool         // Usage is the harness's running total: replace, not add
 	Session    string       // "" when the line names no session
+	MessageKey string       // of the message the line finishes, whose draft ends with it (RunPartials)
 }
 
 // OutputBatch is one POST of output lines.
