@@ -608,8 +608,12 @@ paths:
       tags: [conversation]
       summary: The models a message or a run may ask for
       description: |
-        The profile's model and the others it allows (`spec.model`), as they were when the sandbox
-        was created. Empty when the profile names no model: the harness's own configuration decides.
+        The sandbox's model and the others the latest revision of its profile allows
+        (`spec.model.allowed`), exactly what `model` of a message or a run is checked against. When
+        that revision has another harness, model or variables than the sandbox runs with: of the
+        list the sandbox was created with, the models the revision still has. When the profile is
+        deleted: that list. The sandbox's own model is always there. Empty when the profile names no
+        model: the harness's own configuration decides. 5xx when the profile cannot be read.
       responses:
         "200":
           description: OK

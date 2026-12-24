@@ -103,7 +103,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Text, req.Model, req.Chat = r.FormValue("text"), r.FormValue("model"), r.FormValue("chat")
 		// Before anything is written to the workspace.
-		err := orchestrator.CheckModel(sb, req.Model)
+		err := p.Orch.CheckModel(r.Context(), sb, req.Model)
 		if err == nil {
 			_, err = p.Orch.ChatKey(r.Context(), id, req.Chat)
 		}
@@ -169,7 +169,12 @@ func (p *Platform) listModels(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, orchestrator.Models(sb))
+	models, err := p.Orch.Models(r.Context(), sb)
+	if err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, models)
 }
 
 func (p *Platform) createChat(w http.ResponseWriter, r *http.Request) {

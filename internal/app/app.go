@@ -96,6 +96,7 @@ func Wire(ctx context.Context, d Deps) (*Services, error) {
 	}
 	d.Orch.Policies = guard
 	d.Orch.Quotas = limits{tenants: tset, bindings: bind}
+	d.Orch.Profiles = svc.Catalog
 	disabled := map[string]string{}
 	if d.GitSyncOff {
 		disabled[model.KindGitRepository] = "git_sync.enabled"
