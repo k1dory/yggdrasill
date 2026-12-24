@@ -15,11 +15,12 @@ import (
 // stopping (ctx) it returns at once; the kill is awaited on the runner's way out (groupKills).
 func endGroup(ctx context.Context, cmd *exec.Cmd) {
 	gone := make(chan struct{})
+	kill := time.Now().Add(groupKillDelay)
 	groupKills.Add(1)
 	go func() {
 		defer groupKills.Done()
 		defer close(gone)
-		endLeftovers(cmd)
+		endLeftovers(cmd, kill)
 	}()
 	select {
 	case <-gone:
@@ -27,8 +28,8 @@ func endGroup(ctx context.Context, cmd *exec.Cmd) {
 	}
 }
 
-func endLeftovers(cmd *exec.Cmd) {
-	kill := time.Now().Add(groupKillDelay)
+// endLeftovers is endGroup's work: SIGKILL from kill on.
+func endLeftovers(cmd *exec.Cmd, kill time.Time) {
 	told := map[int]bool{} // the processes outside the group that were sent SIGTERM
 	_ = signalGroup(cmd, syscall.SIGTERM)
 	for {

@@ -243,6 +243,8 @@ func setupACP(t *testing.T, permissions string) (agentLog string, cp *fakeContro
 	t.Setenv("SANDBOX_INSTRUCTIONS", "Triage by the book.")
 	t.Setenv("SANDBOX_MCP_SERVERS", `[{"name":"tools","url":"https://tools-mcp.example.internal/"}]`)
 	t.Setenv("SANDBOX_HARNESS_FILES", "")
+	// What a cancelled runner left to endGroup is over before the next test starts an agent.
+	t.Cleanup(groupKills.Wait)
 	cp = &fakeControlPlane{}
 	srv := httptest.NewServer(cp)
 	t.Cleanup(srv.Close)
