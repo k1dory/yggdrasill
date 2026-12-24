@@ -7,14 +7,14 @@ import (
 	"time"
 )
 
-// removeHomeFirst removes a test's home before t.TempDir does, trying more than once. In the
-// agent images' check, os.RemoveAll of the home an agent filled has ended in ENOTEMPTY
-// ("directory not empty") on .hermes with nothing left alive to write there (PR #33's
-// survivor dump showed only zombies), and a static tree of the same shape removes fine on the
-// same overlayfs. Why entries are still there when the final rmdir runs is not known; the
-// retries are a mitigation, not a diagnosis. Registered right after t.TempDir, so it runs before
-// TempDir's own removal (cleanups run last-in first-out); what a failed pass logs — the error
-// and the entries still present — is the evidence for the next investigation.
+// removeHomeFirst removes a test's home before t.TempDir does, trying more than once. The home of
+// a run that went through the runner has no writer left: the ENOTEMPTY ("directory not empty")
+// seen there is explained by processes found to outlive the run (Hermes's gateway in a session of
+// its own, Claude Code still ending after SIGTERM), which endGroup now waits for. PR #33 saw it
+// after stopAdapter with only zombies left; that one is not explained, so the retries stay, and
+// what a failed pass logs — the error and the entries still present — is the evidence for it.
+// Registered right after t.TempDir, so it runs before TempDir's own removal (cleanups run last-in
+// first-out).
 func removeHomeFirst(t *testing.T, home string) {
 	t.Helper()
 	const tries = 5

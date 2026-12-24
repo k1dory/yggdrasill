@@ -138,9 +138,8 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 		stopProc()
 		<-exited
 	}
-	// What the agent left running in its group is stopped too: SIGTERM (a daemon drains on it),
-	// SIGKILL a moment later for what did not exit.
-	endGroup(cmd)
+	// What the agent left running is stopped too, before the run is said to be over.
+	endGroup(ctx, cmd)
 	// The agent's stderr ends when nothing of the group holds it any more. A process that left the
 	// group (setsid) and kept it is not waited for past the group's kill: the pipe is closed.
 	readDone := make(chan struct{})
@@ -235,27 +234,6 @@ var groupKillDelay = 10 * time.Second
 // groupKills counts the process groups still being stopped; main waits for them before the runner
 // exits, so the SIGKILL is not lost with the process that was to send it.
 var groupKills sync.WaitGroup
-
-// endGroup stops whatever is left of the harness's process group once the harness has exited:
-// SIGTERM (a daemon drains on it), SIGKILL after groupKillDelay to what is still there. It
-// returns at once; the kill is awaited on the runner's way out (groupKills).
-func endGroup(cmd *exec.Cmd) {
-	if signalGroup(cmd, syscall.SIGTERM) != nil {
-		return // nothing left
-	}
-	deadline := time.Now().Add(groupKillDelay)
-	groupKills.Add(1)
-	go func() {
-		defer groupKills.Done()
-		for time.Now().Before(deadline) {
-			time.Sleep(50 * time.Millisecond)
-			if signalGroup(cmd, 0) != nil {
-				return // the group is gone
-			}
-		}
-		_ = signalGroup(cmd, syscall.SIGKILL)
-	}()
-}
 
 // deliverInstructions puts the agent definition's instructions where the profile says the agent
 // reads them (harness.instructions): "file" writes them to $HOME/.sandbox/instructions.md

@@ -874,7 +874,7 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	err = cmd.Wait()
 	close(exited)
 	cancel()
-	endGroup(cmd)
+	endGroup(ctx, cmd)
 	// The output ends when nothing of the group holds the pipe any more. A process that left the
 	// group (setsid) and kept it is not waited for past the group's kill: the pipe is closed.
 	done := make(chan struct{})
