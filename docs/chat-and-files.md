@@ -610,6 +610,9 @@ also after a sleep) and starts it again when it ends.
   (502): reason and log are read through the API. Scripts, API calls and WebSockets get the same
   statuses with `{"error", "code"}` as JSON instead of a page. A silent port without a service, or
   of a service that runs, is a plain 502.
+- **What wakes it.** With `wake_on_preview`, any request except a WebSocket: the page of a
+  development server left open in a tab asks for one every second once its own is gone, and would
+  never let the sandbox sleep. That tab connects again by itself when something else woke it.
 - **The port is taken** when the agent already runs a server of its own on it: stop that one first.
 - **Change and end.** A `PUT` with another body and a `DELETE` end the old process with everything it
   started (SIGTERM, SIGKILL ten seconds later) before anything new starts. Sleep, deletion and a
