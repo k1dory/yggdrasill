@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,6 +34,8 @@ import (
 //	GET  /v1/sandboxes/{id}/files?path=&depth= list the workspace
 //	GET  /v1/sandboxes/{id}/files/content?path= read a file
 //	PUT  /v1/sandboxes/{id}/files/content?path= write a file (the body)
+//	DELETE /v1/sandboxes/{id}/files?path=     delete a file or a directory
+//	POST /v1/sandboxes/{id}/files/move        rename one
 func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/messages", p.auth(removeForm(p.idempotentUpload(p.sendMessage))))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/messages", p.auth(p.listMessages))
@@ -50,6 +51,8 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files", p.auth(p.listFiles))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files/content", p.auth(p.readFile))
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/files/content", p.auth(p.writeFile))
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/files", p.auth(p.deleteFile))
+	mux.HandleFunc("POST /v1/sandboxes/{id}/files/move", p.auth(p.moveFile))
 }
 
 // MessageRequest is the JSON body of POST /messages.
@@ -87,7 +90,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 		// Capped as a whole (every file at its cap, see body.go), so what ParseMultipartForm
 		// spills to disk is bounded too; a form the idempotency middleware already parsed is
 		// not parsed again.
-		capBody(w, r, multipartBodyLimit)
+		capBody(w, r, p.multipartLimit())
 		if err := r.ParseMultipartForm(multipartMemory); err != nil {
 			writeBodyErr(w, err)
 			return
@@ -109,29 +112,22 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		files := r.MultipartForm.File["file"]
-		if len(files) > MaxUploadFiles {
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("at most %d files per message", MaxUploadFiles))
+		if err := checkUploads(files, p.Orch.Cfg.Files); err != nil {
+			writeErr(w, http.StatusRequestEntityTooLarge, err)
 			return
 		}
 		for _, fh := range files {
-			name := uploadNameRe.ReplaceAllString(path.Base(fh.Filename), "_")
-			if name == "" || name == "." || name == ".." {
+			name := uploadName(fh)
+			if name == "" {
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("attachment %q has no usable name", fh.Filename))
 				return
 			}
-			f, err := fh.Open()
-			if err != nil {
-				writeErr(w, http.StatusBadRequest, err)
-				return
-			}
-			data, err := io.ReadAll(io.LimitReader(f, orchestrator.MaxFileBytes+1))
-			f.Close()
-			if err != nil || len(data) > orchestrator.MaxFileBytes {
-				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("attachment %s exceeds %d bytes", name, orchestrator.MaxFileBytes))
-				return
-			}
 			target := "uploads/" + name
-			if _, err := p.writeWorkspaceFile(r, id, target, data, newFileMode); err != nil {
+			res, err := p.writeUpload(r, sb, target, fh)
+			if err == nil && !res.OK {
+				err = fmt.Errorf("%w: %s", orchestrator.ErrRuntime, res.Error)
+			}
+			if err != nil {
 				writeOrchErr(w, err)
 				return
 			}
@@ -395,172 +391,6 @@ func (p *Platform) closeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
-}
-
-// fsTimeout is how long a file operation waits for the pod (longer when it has to wake).
-func fsTimeout(sb *model.Sandbox) time.Duration {
-	if sb.Status == model.StatusRunning {
-		return 60 * time.Second
-	}
-	return 3 * time.Minute
-}
-
-func (p *Platform) listFiles(w http.ResponseWriter, r *http.Request) {
-	sb, ok := p.sandbox(w, r)
-	if !ok {
-		return
-	}
-	q := &query{r: r}
-	depth, wake := int(q.int64("depth", 1)), q.boolean("wake", true)
-	if q.err != nil {
-		writeErr(w, http.StatusBadRequest, q.err)
-		return
-	}
-	if depth < 1 || depth > 8 {
-		writeErr(w, http.StatusBadRequest, errors.New("depth must be 1..8"))
-		return
-	}
-	res, err := p.Orch.FS(r.Context(), sb.ID, model.FSRequest{Op: model.FSList, Path: r.URL.Query().Get("path"), Depth: depth}, wake, fsTimeout(sb))
-	if err != nil {
-		writeOrchErr(w, err)
-		return
-	}
-	if !res.OK {
-		writeErr(w, fsStatus(res.Error), errors.New(res.Error))
-		return
-	}
-	if res.Entries == nil {
-		res.Entries = []model.FSEntry{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": res.Entries, "truncated": res.Truncated})
-}
-
-func (p *Platform) readFile(w http.ResponseWriter, r *http.Request) {
-	sb, ok := p.sandbox(w, r)
-	if !ok {
-		return
-	}
-	q := &query{r: r}
-	wake := q.boolean("wake", true)
-	if q.err != nil {
-		writeErr(w, http.StatusBadRequest, q.err)
-		return
-	}
-	res, err := p.Orch.FS(r.Context(), sb.ID, model.FSRequest{Op: model.FSRead, Path: r.URL.Query().Get("path")}, wake, fsTimeout(sb))
-	if err != nil {
-		writeOrchErr(w, err)
-		return
-	}
-	if !res.OK {
-		writeErr(w, fsStatus(res.Error), errors.New(res.Error))
-		return
-	}
-	data, err := p.Orch.Store.GetBlob(r.Context(), res.Blob)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Errorf("file content was not delivered: %w", err))
-		return
-	}
-	_ = p.Orch.Store.DeleteBlob(r.Context(), res.Blob)
-	ct := res.ContentType
-	if ct == "" {
-		ct = http.DetectContentType(data)
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Header().Set("X-File-Size", strconv.FormatInt(res.Size, 10))
-	w.Write(data)
-}
-
-// newFileMode is what a file written into the workspace gets when nobody says otherwise.
-const newFileMode = "0644"
-
-var fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
-
-func (p *Platform) writeFile(w http.ResponseWriter, r *http.Request) {
-	sb, ok := p.sandbox(w, r)
-	if !ok {
-		return
-	}
-	mode := r.URL.Query().Get("mode")
-	if mode == "" {
-		mode = newFileMode
-	}
-	if !fileMode.MatchString(mode) {
-		writeErr(w, http.StatusBadRequest, errors.New("mode must be octal permissions, 0000 to 0777"))
-		return
-	}
-	data, err := io.ReadAll(maxBytes(w, r.Body, orchestrator.MaxFileBytes))
-	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d bytes", orchestrator.MaxFileBytes))
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	res, err := p.writeWorkspaceFile(r, sb.ID, r.URL.Query().Get("path"), data, mode)
-	if err != nil {
-		writeOrchErr(w, err)
-		return
-	}
-	if !res.OK {
-		writeErr(w, fsStatus(res.Error), errors.New(res.Error))
-		return
-	}
-	out := map[string]any{"path": res.Request, "size": res.Size}
-	if res.Mode != "" { // a runner of an older release does not say, and writes 0644 whatever was there
-		out["mode"] = res.Mode
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-// writeWorkspaceFile stores data as a blob and asks the pod to write it at p, with
-// the permissions mode when it is new. A mode always goes along: it also asks the runner for the
-// file's permissions in its answer.
-func (p *Platform) writeWorkspaceFile(r *http.Request, sandboxID, target string, data []byte, mode string) (*model.FSResult, error) {
-	cp, err := orchestrator.CleanFSPath(target)
-	if err != nil || cp == "." {
-		return nil, fmt.Errorf("%w: path is required", orchestrator.ErrBadRequest)
-	}
-	q := &query{r: r}
-	wake := q.boolean("wake", true)
-	if q.err != nil {
-		return nil, fmt.Errorf("%w: %w", orchestrator.ErrBadRequest, q.err)
-	}
-	sb, err := p.Orch.Get(r.Context(), sandboxID)
-	if err != nil {
-		return nil, err
-	}
-	blob := orchestrator.FSBlobName(sandboxID)
-	if err := p.Orch.Store.PutBlob(r.Context(), blob, data); err != nil {
-		return nil, err
-	}
-	defer p.Orch.Store.DeleteBlob(r.Context(), blob) //nolint:errcheck
-	res, err := p.Orch.FS(r.Context(), sandboxID, model.FSRequest{Op: model.FSWrite, Path: cp, Blob: blob, Mode: mode}, wake, fsTimeout(sb))
-	if err != nil {
-		return nil, err
-	}
-	if res.OK {
-		res.Request = cp
-	}
-	if !res.OK {
-		return res, fmt.Errorf("%w: %s", orchestrator.ErrRuntime, res.Error)
-	}
-	return res, nil
-}
-
-// fsStatus maps the pod's error text to a status: a missing path is 404, the rest 502.
-func fsStatus(msg string) int {
-	switch {
-	case strings.Contains(msg, "no such file"), strings.Contains(msg, "not found"):
-		return http.StatusNotFound
-	case strings.Contains(msg, "too large"), strings.Contains(msg, "exceeds"):
-		return http.StatusRequestEntityTooLarge
-	case strings.Contains(msg, "is a directory"), strings.Contains(msg, "not a directory"):
-		return http.StatusBadRequest
-	}
-	return http.StatusBadGateway
 }
 
 // ReplyResponse names the run the reply went to.

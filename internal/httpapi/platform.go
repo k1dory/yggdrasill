@@ -467,7 +467,7 @@ func (p *Platform) keyed(uploads bool, next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusBadRequest, errKeyTooLong)
 			return
 		}
-		hash, legacy, err := requestHash(w, r, uploads)
+		hash, legacy, err := p.requestHash(w, r, uploads)
 		if err != nil {
 			writeBodyErr(w, err)
 			return
@@ -546,7 +546,7 @@ func (p *Platform) keyed(uploads bool, next http.HandlerFunc) http.HandlerFunc {
 // multipartMemory spill to temporary files, which that route removes) and its handler reads
 // the parsed form. Every other route reads a multipart body as the JSON it is not, under the
 // JSON cap, and its handler refuses it: nothing is parsed or spilled there.
-func requestHash(w http.ResponseWriter, r *http.Request, uploads bool) (hash, legacy string, err error) {
+func (p *Platform) requestHash(w http.ResponseWriter, r *http.Request, uploads bool) (hash, legacy string, err error) {
 	if !uploads || !isMultipart(r) {
 		body, err := readBody(w, r, jsonBodyLimit)
 		if err != nil {
@@ -559,7 +559,7 @@ func requestHash(w http.ResponseWriter, r *http.Request, uploads bool) (hash, le
 	// The raw bytes are hashed on the way through as well: records stored before the content
 	// hash hold the SHA-256 of the raw body (unprefixed), and the very retry of such a request
 	// has those same bytes. legacy matches them for as long as they live (24h).
-	capBody(w, r, multipartBodyLimit)
+	capBody(w, r, p.multipartLimit())
 	raw := sha256.New()
 	body := r.Body
 	r.Body = struct {
@@ -1284,6 +1284,8 @@ type ErrorBody struct {
 	Rollback  any    `json:"rollback,omitempty"`
 	Apply     any    `json:"apply,omitempty"`
 	KeyID     string `json:"key_id,omitempty"` // the API key an Idempotency-Key issued before
+	// Version (version_mismatch): the file's version now; "": there is no such file.
+	Version *string `json:"version,omitempty"`
 }
 
 // Stable error codes (see openapi.yaml → Error). Most follow from the status (codeFor); the
@@ -1311,7 +1313,10 @@ const (
 	CodeCursorExpired     = "cursor_expired"       // 410: events after the cursor were deleted (event retention)
 	CodePreviewTaken      = "preview_host_taken"   // 409: another sandbox holds the preview host
 	CodeServicePort       = "service_port_taken"   // 409: another service of the sandbox has the port
-	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services
+	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services, or cannot do the file operation
+	CodeVersionMismatch   = "version_mismatch"     // 412: the file is not of the version the request names
+	CodeNotEmpty          = "directory_not_empty"  // 409: deleting a directory needs recursive
+	CodeTargetExists      = "target_exists"        // 409: a rename never replaces
 )
 
 func codeFor(status int) string {
@@ -1411,6 +1416,10 @@ func writeOrchErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrDuplicate):
 		// Not a lost race (retrying does not help): another sandbox holds the value.
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodePreviewTaken}, err)
+	case errors.Is(err, orchestrator.ErrFilesOutdated):
+		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeRunnerOutdated}, err)
+	case errors.Is(err, orchestrator.ErrBusy):
+		writeBusy(w, err)
 	case errors.Is(err, orchestrator.ErrConflict), errors.Is(err, store.ErrConflict):
 		writeErr(w, http.StatusConflict, err)
 	case errors.Is(err, orchestrator.ErrQuota):
