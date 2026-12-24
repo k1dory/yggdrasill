@@ -534,6 +534,7 @@ client ── GET /files?path=repo ──▶ sandboxd ── fs.request event �
   limit); the API streams it back with the detected content type and deletes the blob.
 - **write** stores the body as a transfer blob first; the runner fetches it
   (`GET /agent/blobs/{name}`) and writes the file atomically, creating parent directories.
+  A file that exists keeps its permissions; a new one gets `?mode=` (octal, `0644` without it).
   `PUT /files/content` and message attachments (`uploads/<name>`) use it.
 
 Paths are relative to `/workspace` (a leading `/workspace/` is accepted). Every operation is
