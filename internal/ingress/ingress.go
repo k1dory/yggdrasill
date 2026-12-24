@@ -2,7 +2,8 @@
 //
 // Access levels: link (anyone with the URL), sso / members (needs a cookie issued from an
 // HMAC ticket that your auth service mints after checking the user; that service's
-// URL is AuthURL). A sleeping sandbox gets woken (if wake_on_preview); until it, and the service
+// URL is AuthURL). A sleeping sandbox gets woken (if wake_on_preview, and not by a WebSocket: the
+// page of a development server left open asks for one every second); until it, and the service
 // on the preview's port, are up a visitor gets a page that waits (waiting.go).
 package ingress
 
@@ -124,7 +125,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if sb.Status != model.StatusRunning || sb.IP == "" {
-		if sb.Status == model.StatusSleeping && sb.WakeOnPreview && h.Waker != nil {
+		if sb.Status == model.StatusSleeping && sb.WakeOnPreview && h.Waker != nil && !opensSocket(r) {
 			go func() { _, _ = h.Waker.Wake(context.Background(), sb.ID) }()
 		}
 		writeAsleep(w, r, sb)
