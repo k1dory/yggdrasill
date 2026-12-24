@@ -218,9 +218,15 @@ paths:
       description: |
         204 means pod, volume and record are gone. If the cluster refuses, the answer is 502 and
         the record stays with `status: deleting` and the reason in `error`; the server retries on
-        its sweep and a repeated DELETE retries at once. Runs and events are kept for accounting.
+        its sweep and a repeated DELETE retries at once. Runs and events are kept for accounting,
+        texts included, unless `conversation=delete`: then every chat of the sandbox is erased as by
+        `DELETE /v1/sandboxes/{id}/chats/{chat}`, also when the delete is finished by the server.
+      parameters:
+        - { name: conversation, in: query, schema: { type: string, enum: [keep, delete], default: keep }, description: "`delete`: also erase what was said in the sandbox" }
       responses:
+        "202": { description: "Only with `conversation=delete`: the sandbox is gone, the server is still erasing its events" }
         "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -603,6 +609,46 @@ paths:
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [conversation]
+      summary: Delete a chat and what was said in it (not `main`, whose messages can be deleted)
+      description: |
+        Erases the texts of its runs, its messages, the agent's output and drafts. The runs stay
+        without text (`erased_at`), so usage and cost do not change. From the answer on the chat is
+        404 everywhere but here: repeating the call is safe. A message sent at the same moment is
+        either before it (409 here) or refused (404 there). What is not erased (workspace files,
+        the agent's own files): docs/chat-and-files.md.
+      responses:
+        "202": { description: "The chat is gone; the server is still erasing its events" }
+        "204": { description: Deleted }
+        "400": { description: "`main` cannot be deleted", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "A run of the chat is queued or running; `error` names it. Cancel it (`POST /v1/sandboxes/{id}/runs/{run}/cancel`) or let it finish, then repeat", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/chats/{chat}/messages:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - { name: chat, in: path, required: true, schema: { type: string }, description: "`main` or a chat of the sandbox" }
+    delete:
+      tags: [conversation]
+      summary: Delete what was said in a chat and keep the chat
+      description: |
+        Erases what `DELETE /v1/sandboxes/{id}/chats/{chat}` does; the chat stays, empty, and its next
+        message starts a new session of the agent. The form for `main`. Safe to repeat.
+      responses:
+        "202": { description: "The chat is empty; the server is still erasing its events" }
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "A run of the chat is queued or running; `error` names it. Cancel it (`POST /v1/sandboxes/{id}/runs/{run}/cancel`) or let it finish, then repeat", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
         default: { $ref: "#/components/responses/Error" }
@@ -2830,6 +2876,7 @@ components:
         usage_by_model: { type: array, items: { $ref: "#/components/schemas/Usage" }, description: "`usage` split by model, when the run used more than one; `usage.model` is then the last one" }
         requested_model: { type: string, description: "The model the run was asked to start on; absent: the profile's own" }
         chat_id: { type: string, description: "The chat it is part of; absent: `main`" }
+        erased_at: { type: string, format: date-time, description: "Its conversation was deleted: `task` is empty, there is no `session`, what it cost stays" }
         agent_version: { type: string, description: "Agent image that executed the run" }
         agent_ref: { type: string, description: "Catalogue revisions the run executed under, fixed when it was claimed" }
         agent_revision: { type: integer }
@@ -3447,8 +3494,8 @@ components:
         tenant: { type: string }
         slug: { type: string }
         run_id: { type: string }
-        type: { type: string, enum: [status, run.queued, run.started, run.output, run.finished, run.cancel, run.close, input, reply, fs.request, fs.result, egress.allow, egress.deny, rollout] }
-        data: { type: string, description: "status: new status; run.started: agent version; run.finished: final run status; reply: the answer to a request of the agent (JSON); fs.request: FSRequest JSON; fs.result: FSResult JSON; egress.*: Egress JSON; rollout: {from, to, mode, run_id, resume_id}" }
+        type: { type: string, enum: [status, run.queued, run.started, run.output, run.finished, run.cancel, run.close, input, reply, fs.request, fs.result, egress.allow, egress.deny, rollout, chat.erased] }
+        data: { type: string, description: "status: new status; run.started: agent version; run.finished: final run status; reply: the answer to a request of the agent (JSON); fs.request: FSRequest JSON; fs.result: FSResult JSON; egress.*: Egress JSON; rollout: {from, to, mode, run_id, resume_id}; chat.erased: the chat whose earlier events are deleted (`main`, `*`: every chat)" }
         chat_id: { type: string, description: "The chat of its run; absent: `main`, or an event of no run" }
         model: { type: string, description: "input: the model the message asked for; absent: the profile's own" }
         at: { type: string, format: date-time }

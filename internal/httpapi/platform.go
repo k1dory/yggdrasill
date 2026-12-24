@@ -761,15 +761,24 @@ func (p *Platform) update(w http.ResponseWriter, r *http.Request) {
 
 // delete removes the sandbox. 204 means pod, volume and record are gone; 502 means the
 // cluster refused and the record stays in status `deleting` for a retry (ours or yours).
+// ?conversation=delete: what was said goes too; 202 when the server is still deleting it.
 func (p *Platform) delete(w http.ResponseWriter, r *http.Request) {
 	if _, ok := p.sandbox(w, r); !ok {
 		return
 	}
-	if err := p.Orch.Delete(r.Context(), r.PathValue("id")); err != nil {
-		writeOrchErr(w, err)
-		return
+	switch v := r.URL.Query().Get("conversation"); v {
+	case "", "keep":
+		if err := p.Orch.Delete(r.Context(), r.PathValue("id")); err != nil {
+			writeOrchErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "delete":
+		done, err := p.Orch.DeleteAndErase(r.Context(), r.PathValue("id"))
+		writeErased(w, done, err)
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("conversation: %q is not keep or delete", v))
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (p *Platform) sleep(w http.ResponseWriter, r *http.Request) {

@@ -960,8 +960,8 @@ func (o *Orchestrator) wake(ctx context.Context, id string) (*model.Sandbox, err
 // Delete stops the pod, removes the volume and then the record. If the cluster refuses, the
 // record stays in status `deleting` with the error attached; the reconciler and a repeated
 // DELETE retry it, so nothing is silently left behind.
-func (o *Orchestrator) deleteSandbox(ctx context.Context, id string) error {
-	sb, err := o.markDeleting(ctx, id)
+func (o *Orchestrator) deleteSandbox(ctx context.Context, id string, erase bool) error {
+	sb, err := o.markDeleting(ctx, id, erase)
 	if err != nil {
 		return err
 	}
@@ -993,8 +993,10 @@ func (o *Orchestrator) deleteSandbox(ctx context.Context, id string) error {
 // markDeleting moves the sandbox to deleting under the tenant lock that startPod and Create take,
 // with the status it read as the precondition: a wake that already passed its lock sees deleting
 // when it records its pod (and removes the pod), and a transition by another writer meanwhile
-// (waitReady flipping to running) is read again rather than overwritten.
-func (o *Orchestrator) markDeleting(ctx context.Context, id string) (*model.Sandbox, error) {
+// (waitReady flipping to running) is read again rather than overwritten. erase: its conversations are
+// to go with it (Store.DeleteSandbox); without it, a wish left by a delete that failed is dropped,
+// one of a delete under way holds.
+func (o *Orchestrator) markDeleting(ctx context.Context, id string, erase bool) (*model.Sandbox, error) {
 	var sb *model.Sandbox
 	tenant, err := o.tenantOf(ctx, id)
 	if err != nil {
@@ -1004,6 +1006,9 @@ func (o *Orchestrator) markDeleting(ctx context.Context, id string) (*model.Sand
 		err := o.Store.WithTenantLock(ctx, tenant, func(ctx context.Context) error {
 			cur, err := o.Store.GetSandbox(ctx, id)
 			if err != nil {
+				return err
+			}
+			if err := o.Store.WantSandboxErasure(ctx, id, erase); err != nil {
 				return err
 			}
 			if cur.Status == model.StatusDeleting {
@@ -1921,6 +1926,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 	}
 	o.purgeFSBlobs(ctx)
 	o.pruneEvents(ctx)
+	o.finishErasures(ctx)
 	now := time.Now()
 	for _, sb := range sbs {
 		if sb.Status != model.StatusStopping {

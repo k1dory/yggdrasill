@@ -794,7 +794,7 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	if os.Getenv("SANDBOX_INSTRUCTIONS") != "" {
 		cmdline = withInstructions(cmdline)
 	}
-	fmt.Printf("agent-runner: run %s: %q\n", run.ID, truncate(run.Task, 80))
+	fmt.Printf("agent-runner: run %s: a task of %d bytes\n", run.ID, len(run.Task))
 	runCtx, cancel := context.WithCancel(w.ctx) // a cancel the watch sees stops the harness too
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-lc", cmdline)

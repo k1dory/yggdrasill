@@ -36,7 +36,7 @@ import (
 // acp.tool_call with its diffs, acp.permission, acp.turn_end) on the run's output, so the
 // control plane reads the transcript, the session id and the turn ends like any harness's.
 func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, env []string, w *runWatch) int {
-	fmt.Printf("agent-runner: run %s (acp): %q\n", run.ID, truncate(run.Task, 80))
+	fmt.Printf("agent-runner: run %s (acp): a task of %d bytes\n", run.ID, len(run.Task))
 	runCtx, cancel := context.WithCancel(w.ctx) // a cancel the watch sees ends the conversation too
 	defer cancel()
 	// The agent is stopped by the runner (stdin closed, then SIGTERM), not by runCtx: a cancelled

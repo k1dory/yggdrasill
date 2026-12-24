@@ -30,6 +30,8 @@ import (
 //	POST /v1/sandboxes/{id}/chats             open another conversation (messages, runs: chat)
 //	GET  /v1/sandboxes/{id}/chats             the conversations, the main one first
 //	PATCH /v1/sandboxes/{id}/chats/{chat}     rename one
+//	DELETE /v1/sandboxes/{id}/chats/{chat}    delete one and what was said in it
+//	DELETE /v1/sandboxes/{id}/chats/{chat}/messages  delete what was said, keep the chat (also main)
 //	GET  /v1/sandboxes/{id}/files?path=&depth= list the workspace
 //	GET  /v1/sandboxes/{id}/files/content?path= read a file
 //	PUT  /v1/sandboxes/{id}/files/content?path= write a file (the body)
@@ -42,6 +44,8 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/chats", p.auth(p.idempotent(p.createChat)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/chats", p.auth(p.listChats))
 	mux.HandleFunc("PATCH /v1/sandboxes/{id}/chats/{chat}", p.auth(p.renameChat))
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/chats/{chat}", p.auth(p.eraseChat(true)))
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/chats/{chat}/messages", p.auth(p.eraseChat(false)))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/requests/{request_id}", p.auth(p.idempotent(p.replyRequest)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files", p.auth(p.listFiles))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files/content", p.auth(p.readFile))
@@ -230,6 +234,29 @@ func (p *Platform) renameChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+// eraseChat deletes what was said in a chat, and with drop the chat itself.
+func (p *Platform) eraseChat(drop bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := p.sandbox(w, r); !ok {
+			return
+		}
+		done, err := p.Orch.EraseChat(r.Context(), r.PathValue("id"), r.PathValue("chat"), drop)
+		writeErased(w, done, err)
+	}
+}
+
+// writeErased: 204 when nothing is left, 202 while the server is still deleting.
+func writeErased(w http.ResponseWriter, done bool, err error) {
+	switch {
+	case err != nil:
+		writeOrchErr(w, err)
+	case done:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusAccepted)
+	}
 }
 
 // chatParam reads ?chat: nil without it (every chat), else the chat as runs and events keep it. A

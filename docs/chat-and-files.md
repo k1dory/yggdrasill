@@ -132,6 +132,52 @@ every chat, each turn with its `chat_id` (absent for `main`).
 - **Upgrade.** Open chats once every replica of the control plane runs this release: an older one
   refuses `chat` and takes every run for one conversation. Runners of older releases work as they are.
 
+### Deleting a conversation
+
+| Call | Effect |
+|---|---|
+| `DELETE /v1/sandboxes/{id}/chats/{chat}` | the chat and what was said in it; `main` is refused (400) |
+| `DELETE /v1/sandboxes/{id}/chats/{chat}/messages` | what was said; the chat stays (the form for `main`) and its next message starts a new agent session |
+| `DELETE /v1/sandboxes/{id}?conversation=delete` | the sandbox and every conversation of it; without the parameter runs and events stay, as before |
+
+204: all of it is erased. 202: it is no longer shown under the chat, and the server is still erasing
+its events, in batches; it goes on after a restart. Repeating a call is safe. While a run of the chat is queued or running the answer is
+409 and names the run: cancel it first. A message sent at the same moment is either before the
+deletion (409 for the deletion) or refused (404), or, when the chat was only emptied, the first of
+the new conversation.
+
+**Erased:** tasks, messages (those the agent has not taken included), output, tool calls, requests and
+replies, drafts, the session id, the chat's title, and the copies in the stored answers of requests
+with an `Idempotency-Key` (a retry still gets its answer, without the text).
+
+**Kept:** the run without its text: usage, cost, model, times, status, `erased_at`. `GET /v1/usage`
+answers as before: gateway decisions stay as rows without their data, and so do the sandbox's status
+changes. A `chat.erased` event tells readers of the log to drop what they show.
+
+**Not erased by any of this:**
+
+- Files in the workspace, attachments in `uploads/` among them, and what the agent keeps in its
+  home directory: session files with the whole conversation, memory. They are on the sandbox's
+  volume, shared by its chats, and go with the sandbox. An agent can still read them.
+- File listings and paths of the files API: only with the whole sandbox.
+- Logs: the harness's own output is in the pod's log, and in whatever collects it, along with the
+  gateway's and access logs and exported traces. Runners of older releases also log the first 80
+  characters of a task.
+- Copies of the database (backups, WAL) until they expire, and what clients already received.
+- For at most a day, hashes of keyed requests and of output batches.
+- Conversations of a sandbox that is already deleted without `conversation=delete`.
+
+**Upgrade.** Delete conversations once every replica of the control plane runs this release. The
+database keeps an older one from storing text for a deleted conversation, but such a replica still
+lists the chat (without its title), and a sandbox whose delete it finishes keeps its conversations.
+
+### Another model for an existing sandbox
+
+A sandbox keeps the profile it was created with, `model.allowed` included: a model added to the
+profile later is offered by new sandboxes only, and no call changes an existing one (a rollout
+replaces the image, not the profile). List the models a sandbox may need when it is created; for one
+that lacks a model, create a new sandbox.
+
 ### ACP harnesses
 
 `input: acp` makes the profile's command an [Agent Client Protocol](https://agentclientprotocol.com)
