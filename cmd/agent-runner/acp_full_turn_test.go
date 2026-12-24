@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-sandbox/internal/harness"
 )
@@ -39,6 +41,7 @@ func TestACPClaudeExampleAnswersThroughTheGateway(t *testing.T) {
 				"ANTHROPIC_AUTH_TOKEN": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
 			}
 		})
+	removeTempDirsLate(t)
 	assertAnswered(t, lines, seen, "pong-from-the-gateway", "api.anthropic.com")
 	for _, r := range seen {
 		if r.Path == "/v1/messages" && r.APIKey != "placeholder-the-gateway-injects-the-real-key" {
@@ -47,6 +50,22 @@ func TestACPClaudeExampleAnswersThroughTheGateway(t *testing.T) {
 	}
 	check(t)
 	assertTurnUsage(t, lines)
+}
+
+// removeTempDirsLate removes the test's temporary directories once nothing writes there any more:
+// Claude Code still saves its state for a moment after the adapter has gone, and t.TempDir's own
+// removal, which does not try again, then fails the test ("directory not empty").
+func removeTempDirsLate(t *testing.T) {
+	root := filepath.Dir(t.TempDir())
+	t.Cleanup(func() { // registered last, so it runs before t.TempDir's
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			err := os.RemoveAll(root)
+			time.Sleep(200 * time.Millisecond)
+			if _, gone := os.Stat(root); err == nil && os.IsNotExist(gone) {
+				return
+			}
+		}
+	})
 }
 
 // responsesAnswer is an OpenAI Responses API that always answers text, streamed as Codex asks.
