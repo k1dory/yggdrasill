@@ -64,7 +64,7 @@ func TestGroupKillIsAwaited(t *testing.T) {
 	go func() { exited <- cmd.Wait() }()
 	time.Sleep(100 * time.Millisecond) // the trap is set
 	start := time.Now()
-	endGroup(cmd)
+	endGroup(t.Context(), cmd)
 	groupKills.Wait()
 	// The wait lasts until the kill: the group ignores SIGTERM, so only the SIGKILL at the delay
 	// ends it, and it is gone right after.

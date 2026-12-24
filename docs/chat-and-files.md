@@ -241,8 +241,9 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   empty on an unknown command).
 - **End of the conversation.** The runner closes the session on the agent's side
   (`session/close`, when declared) so the agent writes its state, then ends the agent: stdin
-  closed, a grace period, SIGTERM to its whole process group and SIGKILL to what is left. Helpers
-  an agent starts in the background (Hermes's gateway daemon) do not outlive the run.
+  closed, a grace period, SIGTERM to everything it started and SIGKILL ten seconds later to what is
+  left. What an agent starts in the background (Hermes's gateway daemon, a server of its own) does
+  not outlive the run, also in a session of its own (`setsid`); the run is finished once it is gone.
 - **Output.** The runner writes what the agent reports as one JSON line each:
 
   | `type`            | fields                                                    | transcript |
