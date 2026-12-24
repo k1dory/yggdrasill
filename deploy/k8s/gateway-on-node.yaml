@@ -109,6 +109,13 @@ data:
       idle_check_every: 1m
       event_retention: 0s
       partial_text: true
+    files:
+      max_file_bytes: 26214400
+      max_upload_files: 50
+      max_upload_bytes: 209715200
+      memory_bytes: 268435456
+      wait: 15s
+      transfer_timeout: 2m
     preview:
       domain: preview.example.com
       auth_url: "https://ai.example.com/api/preview/auth"
@@ -336,7 +343,7 @@ spec:
         app.kubernetes.io/version: "0.1.0"
         helm.sh/chart: agent-sandbox-0.1.0
       annotations:
-        checksum/config: 76dc01f58f50bd79967e6409e45948b3ee17ab329cb14b3fc6a4c7ba4a8365aa
+        checksum/config: 3912e1341f026f2d24c99ada6f2d56eb1d7a20aff9e953e959a813abe8c221b2
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
         prometheus.io/path: /metrics
