@@ -886,9 +886,10 @@ paths:
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: wake, in: query, schema: { type: boolean, default: true } }
+        - { name: mode, in: query, schema: { type: string, pattern: "^0?[0-7]{3}$", default: "0644" }, description: "Permissions of the file when it is new, octal (`0755` for a script). One that exists keeps its own" }
       requestBody: { required: true, content: { "*/*": { schema: { type: string, format: binary } } } }
       responses:
-        "200": { description: Written, content: { application/json: { schema: { type: object, properties: { path: { type: string }, size: { type: integer } } } } } }
+        "200": { description: Written, content: { application/json: { schema: { type: object, properties: { path: { type: string }, size: { type: integer }, mode: { type: string, description: "The file's permissions now, octal. Absent: the pod's runner is of an older release, which writes every file 0644" } } } } } }
         "413": { $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3613,6 +3614,7 @@ components:
         path: { type: string, description: "Relative to /workspace" }
         depth: { type: integer, description: "list: levels below path to include (1 = its entries)" }
         blob: { type: string, description: "write: the blob holding the content (GET /agent/blobs/{name})" }
+        mode: { type: string, description: "write: permissions of a file that is new, octal" }
     FSResult:
       type: object
       required: [request, ok]
@@ -3625,6 +3627,7 @@ components:
         blob: { type: string, description: "read: the blob holding the content (POST /agent/blobs)" }
         size: { type: integer, format: int64, description: "read / write" }
         content_type: { type: string, description: read }
+        mode: { type: string, description: "write: the file's permissions now, octal" }
     FSEntry:
       type: object
       properties:

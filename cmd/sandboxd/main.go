@@ -461,7 +461,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 
 	var ing *ingress.Handler
 	if cfg.Listen.Ingress != "" {
-		ing = &ingress.Handler{Store: st, Waker: orch, AuthURL: cfg.Preview.AuthURL, TicketKey: []byte(cfg.Preview.TicketKey),
+		ing = &ingress.Handler{Store: st, Waker: orch, Services: orch, AuthURL: cfg.Preview.AuthURL, TicketKey: []byte(cfg.Preview.TicketKey),
 			CookieTTL: cfg.Preview.CookieTTL, HitsAsActivity: cfg.Preview.HitsAsActivity, Log: log}
 	}
 

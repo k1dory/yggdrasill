@@ -22,14 +22,29 @@ import (
 // (`<binary> test-listen <address>`).
 func init() {
 	supervisorMain()
+	// `test-forward <address>` accepts and hangs up for a while, as an engine's published port does
+	// before the container listens.
+	if len(os.Args) == 3 && os.Args[1] == "test-forward" {
+		l, err := net.Listen("tcp", os.Args[2])
+		if err != nil {
+			os.Exit(1)
+		}
+		for start := time.Now(); ; {
+			c, err := l.Accept()
+			if err == nil && time.Since(start) < time.Second {
+				_ = c.Close()
+			}
+		}
+	}
 	if len(os.Args) == 3 && os.Args[1] == "test-listen" {
 		l, err := net.Listen("tcp", os.Args[2])
 		if err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
-		_, _ = l.Accept()
-		select {}
+		for {
+			_, _ = l.Accept()
+		}
 	}
 }
 
@@ -112,7 +127,7 @@ func startKeeper(t *testing.T, p *servicesPlane) (workspace string) {
 	done, ready := make(chan struct{}), make(chan struct{})
 	close(ready)
 	k := &serviceKeeper{c: &client{base: srv.URL, http: srv.Client()}, running: map[string]*keptService{}, times: serviceTimes{
-		stop: time.Second, listen: 3 * time.Second, loopback: 300 * time.Millisecond, healthy: time.Minute,
+		stop: time.Second, listen: 3 * time.Second, loopback: 300 * time.Millisecond, hold: 100 * time.Millisecond, healthy: time.Minute,
 		pause: 10 * time.Millisecond, look: 20 * time.Millisecond, logEvery: 50 * time.Millisecond, noAnswer: 50 * time.Millisecond}}
 	go func() { defer close(done); k.serve(ctx, ready) }()
 	p.stop = sync.OnceFunc(func() { cancel(); <-done })
@@ -259,7 +274,7 @@ func TestAServiceThatCannotRunFails(t *testing.T) {
 		{"port taken", model.ServiceSpec{Workdir: ".", Port: taken.Addr().(*net.TCPAddr).Port, Command: "sleep 300"}, "is taken by another process", 4},
 		{"loopback only", model.ServiceSpec{Workdir: ".", Port: free, Command: listenOn("127.0.0.1", free)}, "make it listen on 0.0.0.0", 0},
 		{"loopback only, IPv6", model.ServiceSpec{Workdir: ".", Port: free, Command: listenOn("[::1]", free)}, "make it listen on 0.0.0.0", 0},
-		{"never listens", model.ServiceSpec{Workdir: ".", Port: free, Command: "sleep 300"}, "did not listen on port", 0},
+		{"never listens", model.ServiceSpec{Workdir: ".", Port: free, Command: "sleep 300"}, "did not answer on port", 0},
 		{"workdir led out by a link", model.ServiceSpec{Workdir: "out", Port: free, Command: "sleep 300"}, "path escapes the workspace", 4},
 		{"no workdir", model.ServiceSpec{Workdir: "none", Port: free, Command: "sleep 300"}, "no such file or directory", 4},
 	} {
@@ -342,4 +357,18 @@ func TestAnOlderControlPlaneGivesNoServices(t *testing.T) {
 	p.mu.Unlock()
 	p.put(model.ServiceSpec{Name: "web", Workdir: ".", Port: port, Command: listenOn("0.0.0.0", port)})
 	p.wait("web", isIn(model.ServiceRunning))
+}
+
+// A published port of a container listens before the container does: the service is running when
+// something behind the port keeps a connection.
+func TestAForwarderAloneIsNoRunningService(t *testing.T) {
+	p := &servicesPlane{}
+	startKeeper(t, p)
+	port := freePort(t)
+	start := time.Now()
+	p.put(model.ServiceSpec{Name: "web", Workdir: ".", Port: port, Command: strings.Replace(listenOn("0.0.0.0", port), "test-listen", "test-forward", 1)})
+	p.wait("web", isIn(model.ServiceRunning))
+	if took := time.Since(start); took < time.Second {
+		t.Fatalf("running after %s, while every connection was closed", took)
+	}
 }
