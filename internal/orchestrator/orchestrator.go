@@ -1021,7 +1021,26 @@ func (o *Orchestrator) markDeleting(ctx context.Context, id string) (*model.Sand
 
 // CreateRun queues a task and wakes the sandbox if needed.
 func (o *Orchestrator) CreateRun(ctx context.Context, sandboxID, task string) (*model.Run, error) {
-	return o.queueRun(ctx, sandboxID, &model.Run{Task: task})
+	return o.CreateRunTo(ctx, sandboxID, task, To{})
+}
+
+// CreateRunTo is CreateRun in a chat of the sandbox and on a model of those its profile allows.
+func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, to To) (*model.Run, error) {
+	chat, err := o.ChatKey(ctx, sandboxID, to.Chat)
+	if err != nil {
+		return nil, err
+	}
+	requested := ""
+	if to.Model != "" {
+		sb, err := o.Store.GetSandbox(ctx, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		if requested, err = requestedModel(sb, to.Model); err != nil {
+			return nil, err
+		}
+	}
+	return o.queueRun(ctx, sandboxID, &model.Run{Task: task, ChatID: chat, RequestedModel: requested})
 }
 
 func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.Run) (*model.Run, error) {
@@ -1079,12 +1098,15 @@ func (o *Orchestrator) wakeForRun(ctx context.Context, sandboxID, runID string) 
 // seen by the finish, which hands it to the next run when this one never took it.
 func (o *Orchestrator) Input(ctx context.Context, sandboxID, runID, text string) error {
 	return o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
-		return o.input(ctx, sandboxID, runID, text)
+		if err := o.givesWay(ctx, sandboxID, runID); err != nil {
+			return err
+		}
+		return o.input(ctx, sandboxID, runID, text, nil)
 	})
 }
 
 // input is Input under conversationLock.
-func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string) error {
+func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string, requested *string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: text is required", ErrBadRequest)
 	}
@@ -1108,7 +1130,10 @@ func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string)
 	}
 	o.Touch(ctx, sandboxID)
 	// Only while the run takes messages: a stop or a cancel settles it without conversationLock.
-	e := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text}
+	e := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text, Model: r.RequestedModel}
+	if requested != nil {
+		e.Model = *requested
+	}
 	if err := o.Store.AppendRunInput(ctx, e); err != nil {
 		return err
 	}
@@ -1126,7 +1151,7 @@ func (o *Orchestrator) NextRun(ctx context.Context, sandboxID string, wait time.
 // claimed and never confirmed (the response was lost: the runner asks again) is handed to it
 // again first, under a new attempt; the claim is confirmed by the runner's first call about the
 // run (see AckClaim).
-func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID, owner string, wait time.Duration) (*model.Run, error) {
+func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID string, runner Runner, wait time.Duration) (*model.Run, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		// A pod that is being stopped or replaced must not pick up work: the run would die with it.
@@ -1146,7 +1171,7 @@ func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID, owner string, 
 			continue
 		}
 		// run.start was emitted by the claim being handed out again: the run is the same one.
-		if r, err := o.Store.ReclaimRun(ctx, sandboxID, owner); err == nil {
+		if r, err := o.Store.ReclaimRun(ctx, sandboxID, runner.Owner); err == nil {
 			return r, nil
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -1155,7 +1180,7 @@ func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID, owner string, 
 		// changes never touch it.
 		r, reclaimed, err := o.claim(ctx, sandboxID, store.RunStamp{
 			AgentVersion: sb.AgentVersion, AgentRef: sb.AgentRef, AgentRevision: sb.AgentRevision,
-			EnvironmentRef: sb.EnvironmentRef, EnvironmentRevision: sb.EnvironmentRevision, Owner: owner,
+			EnvironmentRef: sb.EnvironmentRef, EnvironmentRevision: sb.EnvironmentRevision, Owner: runner.Owner, SwitchesModel: runner.SwitchesModel,
 		})
 		if err == nil {
 			_ = reclaimed // run.start was appended by the claim itself (store.ClaimRunFor), once
@@ -1186,6 +1211,12 @@ func (o *Orchestrator) claim(ctx context.Context, sandboxID string, stamp store.
 		q, err := o.Store.QueuedRun(ctx, sandboxID)
 		if err != nil {
 			return nil, false, err
+		}
+		if q.RequestedModel != "" && !stamp.SwitchesModel {
+			if err := o.refuseModel(ctx, q); err != nil {
+				return nil, false, err
+			}
+			continue
 		}
 		session := q.Session
 		if q.Mode == model.RunMessage && session == "" && q.ResumeOf != "" {
@@ -1318,8 +1349,8 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 		to = model.RunFailed
 	}
 	evs := append(l.lines, &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventRunDone, Data: string(to)})
-	if l.next != nil {
-		evs = append(evs, queuedEvent(l.next))
+	for _, next := range l.next {
+		evs = append(evs, queuedEvent(next))
 	}
 	r, err = o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: runID, From: []model.RunStatus{model.RunQueued, model.RunRunning},
 		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: evs, Next: l.next})
@@ -1339,7 +1370,7 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 	if err != nil {
 		return err
 	}
-	if l.next != nil {
+	if len(l.next) > 0 {
 		o.Touch(ctx, sandboxID)
 	}
 	o.publish(evs)
@@ -1625,7 +1656,7 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 	}
 	var resumeID string
 	if resume {
-		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume})
+		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID, RequestedModel: o.lastModel(ctx, r)})
 		if err != nil {
 			item.Reason = strings.TrimSpace(item.Reason + " resume run not queued: " + err.Error())
 		} else {

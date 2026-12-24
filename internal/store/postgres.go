@@ -631,7 +631,7 @@ func (p *Postgres) DeleteSandbox(ctx context.Context, id string) error {
 const runCols = `id, sandbox_id, tenant, slug, task, status, exit_code, created_at, started_at, finished_at,
 	model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns,
 	agent_version, resume_of, session, agent_ref, agent_revision, environment_ref, environment_revision, mode,
-	attempt, claimed_by, claim_acked, input_offered, input_taken`
+	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model, chat_id`
 
 func scanRun(row pgx.Row) (*model.Run, error) {
 	var r model.Run
@@ -639,7 +639,7 @@ func scanRun(row pgx.Row) (*model.Run, error) {
 	err := row.Scan(&r.ID, &r.SandboxID, &r.Tenant, &r.Slug, &r.Task, &r.Status, &r.ExitCode, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&u.Model, &u.InputTokens, &u.OutputTokens, &u.CacheRead, &u.CacheWrite, &u.CostUSD, &u.Turns,
 		&r.AgentVersion, &r.ResumeOf, &r.Session, &r.AgentRef, &r.AgentRevision, &r.EnvironmentRef, &r.EnvironmentRevision, &r.Mode,
-		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken)
+		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel, &r.ChatID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -655,11 +655,11 @@ func (p *Postgres) CreateRun(ctx context.Context, r *model.Run) error {
 
 func createRunIn(ctx context.Context, db pgExec, r *model.Run) error {
 	u := r.Usage
-	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)`,
 		r.ID, r.SandboxID, r.Tenant, r.Slug, r.Task, r.Status, r.ExitCode, r.CreatedAt, r.StartedAt, r.FinishedAt,
 		u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns,
 		r.AgentVersion, r.ResumeOf, r.Session, r.AgentRef, r.AgentRevision, r.EnvironmentRef, r.EnvironmentRevision, r.Mode,
-		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken)
+		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel, r.ChatID)
 	if uniqueViolation(err) {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
@@ -679,25 +679,30 @@ func (p *Postgres) runExists(ctx context.Context, id string) error {
 }
 
 func (p *Postgres) RecordRunUsage(ctx context.Context, id string, u model.Usage, total bool) error {
-	// Add mirrors model.Usage.Add (an empty model keeps the recorded one); total replaces.
-	tag, err := p.pool.Exec(ctx, `UPDATE runs SET
-		model = CASE WHEN $2 THEN $3 WHEN $3 = '' THEN model ELSE $3 END,
-		input_tokens = CASE WHEN $2 THEN 0 ELSE input_tokens END + $4,
-		output_tokens = CASE WHEN $2 THEN 0 ELSE output_tokens END + $5,
-		cache_read_tokens = CASE WHEN $2 THEN 0 ELSE cache_read_tokens END + $6,
-		cache_write_tokens = CASE WHEN $2 THEN 0 ELSE cache_write_tokens END + $7,
-		cost_usd = CASE WHEN $2 THEN 0 ELSE cost_usd END + $8,
-		turns = CASE WHEN $2 THEN 0 ELSE turns END + $9
-		WHERE id=$1 AND status <> ALL($10)`,
-		id, total, u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns,
-		[]string{string(model.RunDone), string(model.RunFailed)})
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return p.runExists(ctx, id)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		r, err := scanRun(tx.QueryRow(ctx, `SELECT `+runCols+` FROM runs WHERE id=$1 FOR UPDATE`, id))
+		if err != nil {
+			return err
+		}
+		if r.Status == model.RunDone || r.Status == model.RunFailed {
+			return ErrConflict
+		}
+		if total {
+			r.SetUsage(u)
+		} else {
+			r.AddUsage(u)
+		}
+		return writeUsageTx(ctx, tx, r)
+	})
+}
+
+// writeUsageTx stores the usage of r, whose row the transaction holds.
+func writeUsageTx(ctx context.Context, tx pgx.Tx, r *model.Run) error {
+	u := r.Usage
+	_, err := tx.Exec(ctx, `UPDATE runs SET model=$2, input_tokens=$3, output_tokens=$4, cache_read_tokens=$5, cache_write_tokens=$6,
+		cost_usd=$7, turns=$8, usage_by_model=$9 WHERE id=$1`,
+		r.ID, u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns, r.UsageByModel)
+	return err
 }
 
 func (p *Postgres) SetRunSession(ctx context.Context, id, session string) error {
@@ -759,9 +764,9 @@ func (p *Postgres) ClaimRun(ctx context.Context, runID string, startedAt time.Ti
 	r, err := scanRun(p.pool.QueryRow(ctx, `UPDATE runs SET status=$3, started_at=$4,
 		session = CASE WHEN session = '' THEN $5 ELSE session END,
 		agent_version=$6, agent_ref=$7, agent_revision=$8, environment_ref=$9, environment_revision=$10,
-		attempt=attempt+1, claimed_by=$11, claim_acked=false
+		attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$12
 		WHERE id=$1 AND status=$2 RETURNING `+runCols, runID, model.RunQueued, model.RunRunning, startedAt, session,
-		stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner))
+		stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, stamp.SwitchesModel))
 	if errors.Is(err, ErrNotFound) {
 		if _, gerr := p.GetRun(ctx, runID); gerr != nil {
 			return nil, gerr
@@ -790,9 +795,9 @@ func (p *Postgres) AppendEvent(ctx context.Context, e *model.Event) error {
 	b := &pgx.Batch{}
 	b.Queue(eventsLockSQL)
 	b.Queue(`WITH ins AS (
-			INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id)
+			INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at, model) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id)
 		SELECT id FROM ins, pg_notify('`+eventsChannel+`', id::text)`,
-		e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
+		e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At, e.Model).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
 	return p.pool.SendBatch(ctx, b).Close()
 }
 
@@ -809,7 +814,7 @@ func (p *Postgres) ListEvents(ctx context.Context, sandboxID string, afterID int
 	return p.queryEvents(ctx, `SELECT `+eventCols+` FROM events WHERE sandbox_id=$1 AND id>$2 ORDER BY id LIMIT $3`, sandboxID, afterID, limit)
 }
 
-const eventCols = `id, sandbox_id, tenant, slug, run_id, type, data, at`
+const eventCols = `id, sandbox_id, tenant, slug, run_id, type, data, at, model, chat_id`
 
 func (p *Postgres) queryEvents(ctx context.Context, q string, args ...any) ([]*model.Event, error) {
 	rows, err := p.pool.Query(ctx, q, args...)
@@ -820,7 +825,7 @@ func (p *Postgres) queryEvents(ctx context.Context, q string, args ...any) ([]*m
 	var out []*model.Event
 	for rows.Next() {
 		var e model.Event
-		if err := rows.Scan(&e.ID, &e.SandboxID, &e.Tenant, &e.Slug, &e.RunID, &e.Type, &e.Data, &e.At); err != nil {
+		if err := rows.Scan(&e.ID, &e.SandboxID, &e.Tenant, &e.Slug, &e.RunID, &e.Type, &e.Data, &e.At, &e.Model, &e.ChatID); err != nil {
 			return nil, err
 		}
 		out = append(out, &e)
@@ -844,6 +849,9 @@ func (f Filter) where(idCol, timeCol string, events bool) (string, []any) {
 	}
 	if f.SandboxID != "" {
 		add("sandbox_id=$%d", f.SandboxID)
+	}
+	if f.Chat != nil {
+		add("chat_id=$%d", *f.Chat)
 	}
 	if f.RunID != "" {
 		if events {
@@ -2131,8 +2139,8 @@ func insertEventsTx(ctx context.Context, tx pgx.Tx, tenant, slug string, evs []*
 		if e.Tenant == "" && e.Slug == "" {
 			e.Tenant, e.Slug = tenant, slug
 		}
-		b.Queue(`INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-			e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
+		b.Queue(`INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at, model) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At, e.Model).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return err
@@ -2190,17 +2198,13 @@ func (p *Postgres) AppendRunOutput(ctx context.Context, b *OutputBatch) (*Output
 		rest := b.Lines[res.Skipped:]
 		// Usage as RecordRunUsage would apply it line by line; a run already done or failed has
 		// its final usage and takes none (no error: the lines are still stored).
-		if u, replace, ok := batchUsage(rest); ok && status != model.RunDone && status != model.RunFailed {
-			if _, err := tx.Exec(ctx, `UPDATE runs SET
-				model = CASE WHEN $2 THEN $3 WHEN $3 = '' THEN model ELSE $3 END,
-				input_tokens = CASE WHEN $2 THEN 0 ELSE input_tokens END + $4,
-				output_tokens = CASE WHEN $2 THEN 0 ELSE output_tokens END + $5,
-				cache_read_tokens = CASE WHEN $2 THEN 0 ELSE cache_read_tokens END + $6,
-				cache_write_tokens = CASE WHEN $2 THEN 0 ELSE cache_write_tokens END + $7,
-				cost_usd = CASE WHEN $2 THEN 0 ELSE cost_usd END + $8,
-				turns = CASE WHEN $2 THEN 0 ELSE turns END + $9
-				WHERE id=$1`,
-				b.RunID, replace, u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns); err != nil {
+		if us, replace := batchUsage(rest); len(us) > 0 && status != model.RunDone && status != model.RunFailed {
+			r, err := scanRun(tx.QueryRow(ctx, `SELECT `+runCols+` FROM runs WHERE id=$1`, b.RunID))
+			if err != nil {
+				return err
+			}
+			addUsage(r, us, replace)
+			if err := writeUsageTx(ctx, tx, r); err != nil {
 				return err
 			}
 		}
@@ -2280,7 +2284,8 @@ func (p *Postgres) SettleRunWithEvents(ctx context.Context, s Settle) (*model.Ru
 			cache_read_tokens = CASE WHEN $6 THEN $10 ELSE cache_read_tokens END,
 			cache_write_tokens = CASE WHEN $6 THEN $11 ELSE cache_write_tokens END,
 			cost_usd = CASE WHEN $6 THEN $12 ELSE cost_usd END,
-			turns = CASE WHEN $6 THEN $13 ELSE turns END
+			turns = CASE WHEN $6 THEN $13 ELSE turns END,
+			usage_by_model = CASE WHEN $6 THEN NULL ELSE usage_by_model END
 			WHERE id=$1 AND status = ANY($2) AND ($14 = 0 OR attempt = $14) RETURNING `+runCols,
 			s.RunID, states, s.To, s.ExitCode, s.FinishedAt, s.Usage != nil,
 			u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns, s.Attempt))
@@ -2299,8 +2304,8 @@ func (p *Postgres) SettleRunWithEvents(ctx context.Context, s Settle) (*model.Ru
 			s.Next, s.Events = next, append(slices.Clone(s.Events), evs...)
 		}
 		out = r
-		if s.Next != nil {
-			if err := createRunIn(ctx, tx, s.Next); err != nil {
+		for _, next := range s.Next {
+			if err := createRunIn(ctx, tx, next); err != nil {
 				// Not wrapped: an ErrConflict here must not read as "settled already".
 				return fmt.Errorf("queue the run after %s: %v", s.RunID, err)
 			}
@@ -2388,9 +2393,9 @@ func (p *Postgres) ClaimRunFor(ctx context.Context, sandboxID, runID string, sta
 		r, err := scanRun(tx.QueryRow(ctx, `UPDATE runs SET status=$3, started_at=$4,
 			session = CASE WHEN session = '' THEN $5 ELSE session END,
 			agent_version=$6, agent_ref=$7, agent_revision=$8, environment_ref=$9, environment_revision=$10,
-			attempt=attempt+1, claimed_by=$11, claim_acked=false
+			attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$13
 			WHERE id=$1 AND sandbox_id=$12 AND status=$2 RETURNING `+runCols, runID, model.RunQueued, model.RunRunning, startedAt, session,
-			stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, sandboxID))
+			stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, sandboxID, stamp.SwitchesModel))
 		if errors.Is(err, ErrNotFound) {
 			return errNoRunMatch
 		}
@@ -2586,9 +2591,9 @@ func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Ev
 		b := &pgx.Batch{}
 		b.Queue(eventsLockSQL)
 		b.Queue(`WITH ins AS (
-				INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id)
+				INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at, model) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id)
 			SELECT id FROM ins, pg_notify('`+eventsChannel+`', id::text)`,
-			e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
+			e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At, e.Model).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
 		return tx.SendBatch(ctx, b).Close()
 	})
 }

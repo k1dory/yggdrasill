@@ -34,6 +34,7 @@ const (
 	// outcome, messages, text: messages the run accepted and its agent did not take (unprocessed),
 	// or may not have (unconfirmed). Written by the control plane, for every kind of harness.
 	ACPUndelivered = "acp.undelivered"
+	ACPModel       = "acp.model" // model, outcome (selected, refused), error, messages, text (ModelLine)
 	// What the agent asks a person, and the agent's commands.
 	ACPRequest  = "acp.request"          // request: what the agent asks (a permission, a form, a link) and waits for
 	ACPResolved = "acp.request_resolved" // request_id, outcome, by: how a request was answered
@@ -57,7 +58,9 @@ type ACPLine struct {
 	// those of its last line that has any.
 	DiffsReplace bool `json:"diffs_replace,omitempty"`
 	// Permission: the option the runner chose (its kind: allow_once, reject_once…) and why.
-	Decision   string `json:"decision,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	// Model: the one a message asked for (ModelLine).
+	Model      string `json:"model,omitempty"`
 	StopReason string `json:"stop_reason,omitempty"`
 	// Notice: info, warning, error or the agent's own.
 	Severity string `json:"severity,omitempty"`
@@ -134,6 +137,22 @@ const (
 // may not (Unconfirmed) have taken; messages is empty when it is not known which.
 func Undelivered(outcome, text string, messages []int64) ACPLine {
 	return ACPLine{Type: ACPUndelivered, Outcome: outcome, Text: text, Messages: messages}
+}
+
+// Outcomes of a model line.
+const (
+	ModelSelected = "selected" // the agent works on it from here on
+	ModelRefused  = "refused"  // it does not: what asked for the model was not given to the agent
+)
+
+// ModelLine tells the conversation that the agent changed its model, or (why set) that it could not
+// and the messages (the ids of their events; none: the run's own task) were not processed.
+func ModelLine(name, why string, messages []int64) ACPLine {
+	if why == "" {
+		return ACPLine{Type: ACPModel, Outcome: ModelSelected, Model: name, Text: "The agent works on model " + name + " from here on."}
+	}
+	return ACPLine{Type: ACPModel, Outcome: ModelRefused, Model: name, Error: why, Messages: messages,
+		Text: "The agent could not be put on model " + name + ": the message was not processed (" + why + ")."}
 }
 
 // String renders the line as the runner writes it.

@@ -822,6 +822,10 @@ func (p *Platform) listRuns(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, q.err)
 		return
 	}
+	var ok bool
+	if f.Chat, ok = p.chatParam(w, r, q); !ok {
+		return
+	}
 	runs, err := p.Orch.Store.QueryRuns(r.Context(), f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -843,7 +847,9 @@ func (p *Platform) createRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Task string `json:"task"`
+		Task  string `json:"task"`
+		Model string `json:"model"`
+		Chat  string `json:"chat"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeBodyErr(w, err)
@@ -853,7 +859,7 @@ func (p *Platform) createRun(w http.ResponseWriter, r *http.Request) {
 		writeKeyedRun(w, run, err)
 		return
 	}
-	run, err := p.Orch.CreateRun(r.Context(), r.PathValue("id"), req.Task)
+	run, err := p.Orch.CreateRunTo(r.Context(), r.PathValue("id"), req.Task, orchestrator.To{Chat: req.Chat, Model: req.Model})
 	if err != nil {
 		if run, ok, kerr := p.keyedRun(r, r.PathValue("id"), true); kerr != nil || ok {
 			writeKeyedRun(w, run, kerr)

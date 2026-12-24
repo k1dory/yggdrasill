@@ -21,10 +21,13 @@ func conversationLock(sandboxID string) string { return "sandbox:" + sandboxID }
 // id: those messages are shown already.
 func undeliveredID(runID string) string { return KeyedID("undelivered|"+runID, "run") }
 
+// alsoUndeliveredID names the run after such a run, when the messages asked for different models.
+func alsoUndeliveredID(runID string) string { return KeyedID("also-undelivered|"+runID, "run") }
+
 // left is what a run leaves behind when it ends: the messages it accepted and its agent did not, or
 // may not have, taken.
 type left struct {
-	next  *model.Run     // carries what the agent never got; nil: nothing, or it is not to be carried
+	next  []*model.Run   // carry what the agent never got; empty: nothing, or it is not to be carried
 	lines []*model.Event // what the conversation says of the rest
 }
 
@@ -86,14 +89,14 @@ func (o *Orchestrator) settleLeaving(ctx context.Context, r *model.Run, s store.
 		}
 	}
 	var evs []*model.Event
-	s.Leave = func(r *model.Run, input []*model.Event) (*model.Run, []*model.Event) {
+	s.Leave = func(r *model.Run, input []*model.Event) ([]*model.Run, []*model.Event) {
 		var l left
 		if !gone {
 			l = leftBy(r, input, carry, unstarted)
 		}
 		evs = append(l.lines, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(s.To)})
-		if l.next != nil {
-			evs = append(evs, queuedEvent(l.next))
+		for _, next := range l.next {
+			evs = append(evs, queuedEvent(next))
 		}
 		return l.next, evs
 	}
@@ -164,12 +167,24 @@ func (o *Orchestrator) inputsAfter(ctx context.Context, r *model.Run, after int6
 	}
 }
 
-// carrying is the run to queue after r for the messages evs, nil when there are none. It is dated by
-// the first of them: it runs before what was queued after that message.
-func carrying(r *model.Run, evs []*model.Event) *model.Run {
-	if len(evs) == 0 {
-		return nil
+// carrying are the runs to queue after r for the messages evs: one for each stretch of messages that
+// asked for the same model.
+func carrying(r *model.Run, evs []*model.Event) (out []*model.Run) {
+	id := undeliveredID(r.ID)
+	for len(evs) > 0 {
+		n := 1
+		for n < len(evs) && evs[n].Model == evs[0].Model {
+			n++
+		}
+		r = carryingOne(r, id, evs[:n])
+		out, evs, id = append(out, r), evs[n:], alsoUndeliveredID(r.ID)
 	}
+	return out
+}
+
+// carryingOne is the run id that carries evs after r. It is dated by the first of them: it runs
+// before what was queued after that message.
+func carryingOne(r *model.Run, id string, evs []*model.Event) *model.Run {
 	texts := make([]string, len(evs))
 	for i, e := range evs {
 		texts[i] = e.Data
@@ -178,8 +193,8 @@ func carrying(r *model.Run, evs []*model.Event) *model.Run {
 	if !at.After(r.CreatedAt) {
 		at = r.CreatedAt.Add(time.Millisecond) // the clocks of two replicas: the next run is the later one
 	}
-	return &model.Run{ID: undeliveredID(r.ID), SandboxID: r.SandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: joinMessages(texts),
-		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage}
+	return &model.Run{ID: id, SandboxID: r.SandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: joinMessages(texts),
+		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage, ChatID: r.ChatID, RequestedModel: evs[0].Model}
 }
 
 // joinMessages makes one message of several, their attached files listed together at its end,

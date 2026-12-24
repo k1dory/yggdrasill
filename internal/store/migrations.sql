@@ -413,6 +413,39 @@ CREATE UNLOGGED TABLE IF NOT EXISTS run_partials (
 );
 CREATE INDEX IF NOT EXISTS run_partials_sandbox ON run_partials (sandbox_id);
 
+-- step 17: a model per message
+-- The model a run was asked to start on and the one an input event asks for ('': the profile's),
+-- whether the run's runner can change the model between messages, and the run's usage by model
+-- when it used more than one.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS requested_model text NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS switches_model boolean NOT NULL DEFAULT false;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS usage_by_model jsonb;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
+
+-- step 18: several conversations in one sandbox
+-- '' in runs and events is the main chat, which has no row here: nothing written before changes.
+-- An event is of its run's chat. The trigger of step 10 fills it in, so the events of a run are in
+-- its chat also when a replica of an older release writes them; the run is read before the lock.
+CREATE TABLE IF NOT EXISTS chats (
+    id         text PRIMARY KEY,
+    sandbox_id text NOT NULL REFERENCES sandboxes (id) ON DELETE CASCADE,
+    title      text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chats_sandbox ON chats (sandbox_id, created_at);
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS chat_id text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS chat_id text NOT NULL DEFAULT '';
+CREATE OR REPLACE FUNCTION events_ordered_id() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.run_id <> '' THEN
+        NEW.chat_id := COALESCE((SELECT chat_id FROM runs WHERE id = NEW.run_id), '');
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('agent-sandbox:events'));
+    NEW.id := nextval(pg_get_serial_sequence('events', 'id'));
+    RETURN NEW;
+END
+$$;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

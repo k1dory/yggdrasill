@@ -58,8 +58,19 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 // NextRunFor long-polls for a queued run and hands it to owner (see nextRunFor). No run within
 // the wait is an answer, not a failure of the span.
 func (o *Orchestrator) NextRunFor(ctx context.Context, sandboxID, owner string, wait time.Duration) (*model.Run, error) {
+	return o.NextRunOf(ctx, sandboxID, Runner{Owner: owner}, wait)
+}
+
+// Runner is who asks for a run: the instance it is handed to, and what its release can do.
+type Runner struct {
+	Owner         string
+	SwitchesModel bool // it puts the agent on the model a run or a message asks for
+}
+
+// NextRunOf is NextRunFor for a runner that says what it can do.
+func (o *Orchestrator) NextRunOf(ctx context.Context, sandboxID string, runner Runner, wait time.Duration) (*model.Run, error) {
 	ctx, span := o.span(ctx, "NextRun", sandboxAttr(sandboxID))
-	r, err := o.nextRunFor(ctx, sandboxID, owner, wait)
+	r, err := o.nextRunFor(ctx, sandboxID, runner, wait)
 	if r != nil {
 		span.SetAttributes(runAttr(r.ID), attribute.Int("attempt", r.Attempt))
 	}

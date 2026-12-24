@@ -67,14 +67,14 @@ func (p *Postgres) TakeRunInputs(ctx context.Context, runID string, last int64) 
 // inputNotTakenTx is the run's input past what its harness took, in the settle's transaction: the run's
 // row is locked, so no message is on its way to it.
 func inputNotTakenTx(ctx context.Context, tx pgx.Tx, r *model.Run) ([]*model.Event, error) {
-	rows, err := tx.Query(ctx, `SELECT id, data, at FROM events WHERE sandbox_id=$1 AND type=$2 AND run_id=$3 AND id > $4 ORDER BY id`,
+	rows, err := tx.Query(ctx, `SELECT id, data, at, model FROM events WHERE sandbox_id=$1 AND type=$2 AND run_id=$3 AND id > $4 ORDER BY id`,
 		r.SandboxID, model.EventInput, r.ID, *raised(r.InputTaken, 0))
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*model.Event, error) {
 		e := &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventInput}
-		return e, row.Scan(&e.ID, &e.Data, &e.At)
+		return e, row.Scan(&e.ID, &e.Data, &e.At, &e.Model)
 	})
 }
 

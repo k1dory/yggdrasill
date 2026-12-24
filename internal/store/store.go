@@ -70,6 +70,8 @@ type Filter struct {
 	// RunScope (events only): keep events of this run and events addressed to no run (run_id ""),
 	// applied in the store before LIMIT.
 	RunScope string
+	// Chat keeps the runs or events of one chat ("": the main one); nil: all.
+	Chat     *string
 	From, To time.Time
 	AfterID  int64  // events only: pagination cursor
 	Cursor   Cursor // runs only: page cursor
@@ -501,6 +503,8 @@ type RunStamp struct {
 	// response is lost is handed to the same owner again (RunDelivery.ReclaimRun), never to
 	// another. "" for a caller that does not say (it is then never handed out again).
 	Owner string
+	// SwitchesModel: see model.Run.
+	SwitchesModel bool
 }
 
 // IdempotencyTTL is how long a stored response is replayed.

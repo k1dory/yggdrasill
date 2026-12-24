@@ -113,6 +113,25 @@ answers and the run records.
 Forced rollouts keep working on the same mechanism: the interrupted run is re-queued with
 `mode: resume` and the harness is told to continue where it left off.
 
+### Several chats in one sandbox
+
+A sandbox has one conversation, `main`, and any number of others beside it: `POST /v1/sandboxes/{id}/chats`
+opens one, `chat` in `POST /messages` and `/runs` addresses it, `?chat=` on `GET /messages`,
+`/messages/stream` and `/runs` reads it. Without `chat` a message goes to `main` and a read shows
+every chat, each turn with its `chat_id` (absent for `main`).
+
+- **Context.** Each chat has its own agent session; the agent is told nothing of the other chats.
+  Messages carried over from an ended run, drafts and cancelled runs stay in their chat. The
+  workspace is one: files, and whatever the agent keeps in its home directory, are shared.
+- **Order.** The sandbox runs one run at a time, in the order they were queued. While another chat
+  has a run waiting, the chat in progress takes no more messages: they become its next run, behind
+  the waiting one (`delivery: resumed`), its run ends after its turn, and `POST /runs/{run}/input` is
+  refused with 409. So a chat waits at most for what the others had said before it, never for a chat
+  that goes on talking. A turn is not interrupted: a long one, or one that waits for a person
+  (`ask_timeout`), holds the queue until it ends.
+- **Upgrade.** Open chats once every replica of the control plane runs this release: an older one
+  refuses `chat` and takes every run for one conversation. Runners of older releases work as they are.
+
 ### ACP harnesses
 
 `input: acp` makes the profile's command an [Agent Client Protocol](https://agentclientprotocol.com)
@@ -159,6 +178,17 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   (OpenCode's `anthropic/claude-…`) or an option of that name. An agent without such an option,
   or without that model, is told nothing and the run says so; its own configuration decides
   (`ANTHROPIC_MODEL`, Codex's `model`).
+- **Model per message.** `model.allowed` in the profile lists what a message or a run may ask for with
+  `model`, besides `model.name`; `GET /v1/sandboxes/{id}/models` shows it. Without `model` a message
+  is for the profile's own one, whatever the message before asked for. The runner changes the model
+  between two turns (`session/set_config_option`); a message for another model never joins the turn in
+  progress. The conversation gets an `acp.model` system turn: `selected`, or `refused` when the agent
+  does not offer the model or declines; what asked for it is then not processed, never answered by
+  another model. Other harnesses have one model per run: a message for another one is the next run
+  (`requested_model`), started with it in `SANDBOX_MODEL` and `ANTHROPIC_MODEL`. The runner cannot
+  check that such a command uses them, so `allowed` is for commands that do. The list is not
+  enforced at the gateway: an agent may still call another model its policy lets it reach. A run's
+  `usage_by_model` splits its usage when there was more than one.
 - **Authentication.** An agent that refuses `session/new` with "Authentication required" names
   its methods in `initialize` (`authMethods`); `auth_method` makes the runner `authenticate`
   with one of them before the session (codex-acp: `api-key`, with the key in the environment).

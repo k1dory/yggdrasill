@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,7 +125,8 @@ func waitParam(r *http.Request) time.Duration {
 }
 
 func (g *Gateway) nextRun(w http.ResponseWriter, r *http.Request, id *identity.Identity) {
-	run, err := g.Orch.NextRunFor(r.Context(), id.SandboxID, runOwner(id), waitParam(r))
+	run, err := g.Orch.NextRunOf(r.Context(), id.SandboxID, orchestrator.Runner{Owner: runOwner(id),
+		SwitchesModel: slices.Contains(r.Header.Values("X-Runner-Can"), "switch-model")}, waitParam(r))
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, r.Context().Err()) && err != nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
