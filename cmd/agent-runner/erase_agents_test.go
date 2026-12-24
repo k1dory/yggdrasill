@@ -78,7 +78,7 @@ func eraseRealSession(t *testing.T, example, program, args, binEnv, host string,
 		t.Fatalf("session %s is not continued before it is erased: the check shows nothing", id)
 	}
 	for range 2 { // the second time there is nothing to erase
-		if err := eraseSession(t.Context(), home, id); err != nil {
+		if err := (&eraser{}).eraseSession(t.Context(), home, id); err != nil {
 			t.Fatal(err)
 		}
 	}

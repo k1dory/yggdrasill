@@ -160,7 +160,9 @@ attachments in `uploads/` its messages list, unless a message of another convers
 names the file (one the event retention removed no longer counts). The runner does it between runs and before it takes the next one. The answer to the
 deletion does not wait for that. A sleeping sandbox is not woken: it is done at its next start, before
 the first run. Under a runner of an older release it waits for a newer one. What cannot be erased is
-tried again, at least hourly, and does not keep runs from starting; the pod's log says so.
+tried again, at least hourly, and does not keep runs from starting; the pod's log says so. A run
+waits for the erasure about a minute at most: with much to erase, or an agent's command that hangs, the
+rest is done after it.
 
 | Agent | What goes |
 |---|---|

@@ -24,26 +24,49 @@ import (
 // database that other conversations share: there the agent's own command deletes the session.
 
 const (
-	eraseCommandTime = 2 * time.Minute
-	eraseRetryMin    = time.Minute
-	eraseRetryMax    = time.Hour
+	eraseRetryMin = time.Minute
+	eraseRetryMax = time.Hour
 )
+
+// A run waits for one pass, about a minute at most: a command is started in the first erasePass of
+// it and has eraseCommandTime, then eraseStopTime from SIGTERM to SIGKILL. The rest is erased after
+// the next poll for a run. Tests shorten them.
+var (
+	erasePass        = 20 * time.Second
+	eraseCommandTime = 30 * time.Second
+	eraseStopTime    = 5 * time.Second
+)
+
+// errEraseLater: not tried now, for want of time or because the agent's command hung a while ago.
+var errEraseLater = errors.New("later")
 
 type eraseRetry struct {
 	at   time.Time
 	wait time.Duration
 }
 
-type eraser struct {
-	c     *client
-	retry map[int64]eraseRetry // what could not be erased, by AgentErasure.ID
+// again is the next try after one more failure.
+func (r eraseRetry) again() eraseRetry {
+	wait := min(max(2*r.wait, eraseRetryMin), eraseRetryMax)
+	return eraseRetry{time.Now().Add(wait), wait}
 }
 
-// erase erases what the control plane lists. done: nothing is left. What fails is tried again later
-// and does not keep runs from starting.
+type eraser struct {
+	c     *client
+	retry map[int64]eraseRetry  // what could not be erased, by AgentErasure.ID
+	hung  map[string]eraseRetry // the agents' commands that did not end in time, by program
+	until time.Time             // no command is started after it (zero: no limit)
+}
+
+// erase is one pass over what the control plane lists. done: nothing is left. What fails is tried
+// again later and does not keep runs from starting.
 func (e *eraser) erase(ctx context.Context) (done bool) {
+	e.until = time.Now().Add(erasePass)
+	// The calls to the control plane; a command has its own time and is not cut short by the pass.
+	calls, cancel := context.WithTimeout(ctx, erasePass+eraseCommandTime)
+	defer cancel()
 	for ctx.Err() == nil {
-		list, failed, code, err := e.listAndEraseFiles(ctx)
+		list, failed, code, err := e.listAndEraseFiles(calls)
 		if code == http.StatusNotFound {
 			return true // a control plane of an older release
 		}
@@ -59,16 +82,19 @@ func (e *eraser) erase(ctx context.Context) (done bool) {
 			}
 			err := failed[a.ID]
 			if a.Kind == model.EraseSession {
-				err = eraseSession(ctx, os.Getenv("HOME"), a.Name)
+				err = e.eraseSession(ctx, os.Getenv("HOME"), a.Name)
 			}
 			if err == nil {
-				_, err = e.c.do(ctx, http.MethodDelete, fmt.Sprintf("/agent/erasures/%d", a.ID), nil, nil)
+				_, err = e.c.do(calls, http.MethodDelete, fmt.Sprintf("/agent/erasures/%d", a.ID), nil, nil)
+			}
+			if errors.Is(err, errEraseLater) {
+				left = true
+				continue
 			}
 			if err != nil {
-				wait := min(max(2*e.retry[a.ID].wait, eraseRetryMin), eraseRetryMax)
-				e.retry[a.ID] = eraseRetry{time.Now().Add(wait), wait}
+				e.retry[a.ID] = e.retry[a.ID].again()
 				left = true
-				fmt.Fprintf(os.Stderr, "agent-runner: a %s of a deleted conversation is not erased, trying again in %s: %v\n", a.Kind, wait, err)
+				fmt.Fprintf(os.Stderr, "agent-runner: a %s of a deleted conversation is not erased, trying again in %s: %v\n", a.Kind, e.retry[a.ID].wait, err)
 				continue
 			}
 			delete(e.retry, a.ID)
@@ -76,6 +102,9 @@ func (e *eraser) erase(ctx context.Context) (done bool) {
 		}
 		if !progress {
 			return !left
+		}
+		if time.Now().After(e.until) {
+			return false
 		}
 	}
 	return false
@@ -177,7 +206,7 @@ var (
 )
 
 // eraseSession erases one session of whichever agent has it. Without it: nothing, no error.
-func eraseSession(ctx context.Context, home, id string) error {
+func (e *eraser) eraseSession(ctx context.Context, home, id string) error {
 	if fi, err := os.Lstat(home); err != nil || !fi.IsDir() {
 		return fmt.Errorf("the home %q is not a directory", home)
 	}
@@ -188,11 +217,11 @@ func eraseSession(ctx context.Context, home, id string) error {
 	defer root.Close()
 	switch {
 	case uuidSession.MatchString(id):
-		err = errors.Join(eraseClaudeSession(root, home, id), eraseCodexSession(ctx, root, home, id))
+		err = errors.Join(eraseClaudeSession(root, home, id), e.eraseCodexSession(ctx, root, home, id))
 	case openCodeSession.MatchString(id):
-		err = eraseByCommand(ctx, root, home, "XDG_DATA_HOME", ".local/share", "opencode", id, "opencode", "session", "delete", "--standalone", id)
+		err = e.eraseByCommand(ctx, root, home, "XDG_DATA_HOME", ".local/share", "opencode", id, "opencode", "session", "delete", "--standalone", id)
 	case hermesSession.MatchString(id):
-		err = eraseByCommand(ctx, root, home, "HERMES_HOME", ".hermes", "state.db", id, "hermes", "sessions", "delete", "--yes", id)
+		err = e.eraseByCommand(ctx, root, home, "HERMES_HOME", ".hermes", "state.db", id, "hermes", "sessions", "delete", "--yes", id)
 	default:
 		fmt.Fprintln(os.Stderr, "agent-runner: a session of a deleted conversation has the id of no supported agent: its files, if any, stay")
 		return nil
@@ -235,7 +264,7 @@ func eraseClaudeSession(root *os.Root, home, id string) error {
 
 // eraseCodexSession: `codex delete` removes the rollout file and the rows of the thread. It fails the
 // same way for a session that is not there, so the rollout file says which it was.
-func eraseCodexSession(ctx context.Context, root *os.Root, home, id string) error {
+func (e *eraser) eraseCodexSession(ctx context.Context, root *os.Root, home, id string) error {
 	base, err := agentDir(home, "CODEX_HOME", ".codex")
 	if err != nil {
 		return err
@@ -243,7 +272,10 @@ func eraseCodexSession(ctx context.Context, root *os.Root, home, id string) erro
 	if ok, err := plainDir(root, base); !ok {
 		return err
 	}
-	_, cmdErr := eraseCommand(ctx, home, id, "codex", "delete", "--force", id)
+	_, cmdErr := e.eraseCommand(ctx, home, id, "codex", "delete", "--force", id)
+	if errors.Is(cmdErr, errEraseLater) || errors.Is(cmdErr, context.DeadlineExceeded) {
+		return cmdErr // it did not say whether the session is there
+	}
 	left, err := codexRollouts(root, base, id)
 	if err != nil {
 		return err
@@ -286,7 +318,7 @@ func codexRollouts(root *os.Root, base, id string) (files []string, err error) {
 }
 
 // eraseByCommand has the agent delete the session, if it has state here at all (dir/state).
-func eraseByCommand(ctx context.Context, root *os.Root, home, env, def, state, id string, argv ...string) error {
+func (e *eraser) eraseByCommand(ctx context.Context, root *os.Root, home, env, def, state, id string, argv ...string) error {
 	dir, err := agentDir(home, env, def)
 	if err != nil {
 		return err
@@ -297,7 +329,7 @@ func eraseByCommand(ctx context.Context, root *os.Root, home, env, def, state, i
 	if _, err := root.Lstat(path.Join(dir, state)); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	said, err := eraseCommand(ctx, home, id, argv...)
+	said, err := e.eraseCommand(ctx, home, id, argv...)
 	if err != nil && (strings.Contains(said, "Session not found: "+id) || strings.Contains(said, "No session '"+id+"'")) {
 		return nil // OpenCode, Hermes: erased by an earlier attempt
 	}
@@ -306,8 +338,12 @@ func eraseByCommand(ctx context.Context, root *os.Root, home, env, def, state, i
 
 // eraseCommand runs an agent's command without a shell, in the home: in the checkout the agent would
 // read the repository's configuration.
-func eraseCommand(ctx context.Context, home, id string, argv ...string) (said string, err error) {
-	bin, err := exec.LookPath(argv[0])
+func (e *eraser) eraseCommand(ctx context.Context, home, id string, argv ...string) (said string, err error) {
+	program := argv[0]
+	if now := time.Now(); now.Before(e.hung[program].at) || !e.until.IsZero() && now.After(e.until) {
+		return "", errEraseLater
+	}
+	bin, err := exec.LookPath(program)
 	if err != nil {
 		return "", err
 	}
@@ -316,8 +352,8 @@ func eraseCommand(ctx context.Context, home, id string, argv ...string) (said st
 	cmd := exec.CommandContext(cctx, bin, argv[1:]...)
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return signalGroup(cmd, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
+	cmd.Cancel = func() error { return signalGroup(cmd, syscall.SIGTERM) } // it may be writing its database
+	cmd.WaitDelay = eraseStopTime
 	var tail tailWriter
 	cmd.Stdout, cmd.Stderr = &tail, &tail
 	if err := cmd.Start(); err != nil {
@@ -325,6 +361,14 @@ func eraseCommand(ctx context.Context, home, id string, argv ...string) (said st
 	}
 	err = cmd.Wait()
 	endGroup(ctx, cmd)
+	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+		if e.hung == nil {
+			e.hung = map[string]eraseRetry{}
+		}
+		e.hung[program] = e.hung[program].again()
+		return "", fmt.Errorf("%s: no end after %s: %w", strings.Join(argv[:2], " "), eraseCommandTime, context.DeadlineExceeded)
+	}
+	delete(e.hung, program)
 	if err != nil {
 		err = fmt.Errorf("%s: %w: %s", strings.Join(argv[:2], " "), err, strings.ReplaceAll(tail.last(), id, "<session>"))
 	}
