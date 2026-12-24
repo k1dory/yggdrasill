@@ -18,6 +18,21 @@ data:
     api_token: "${SANDBOXD_API_TOKEN}"
     api_keys:
       max_ttl: {{ .Values.sandboxd.apiKeys.maxTTL | quote }}
+    {{- $git := .Values.sandboxd.gitSync | default dict }}
+    {{- if kindIs "bool" $git.enabled }}
+    git_sync:
+      enabled: {{ $git.enabled }}
+    {{- end }}
+    {{- $ci := .Values.sandboxd.ciAuth | default dict }}
+    {{- if or (kindIs "bool" $ci.enabled) $ci.maxTTL }}
+    ci_auth:
+      {{- if kindIs "bool" $ci.enabled }}
+      enabled: {{ $ci.enabled }}
+      {{- end }}
+      {{- with $ci.maxTTL }}
+      max_ttl: {{ . | quote }}
+      {{- end }}
+    {{- end }}
     credentials:
       key: "${CREDENTIALS_KEY}"
       {{- with .Values.sandboxd.credentialsOAuth }}

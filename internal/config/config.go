@@ -44,10 +44,17 @@ type Config struct {
 	} `yaml:"api_keys"`
 	// CIAuth: CI jobs exchange their provider's OIDC ID token for a short-lived tenant key
 	// (POST /v1/auth/ci) under a CITrust the tenant registered; max_ttl caps the key lifetime
-	// a trust may grant (0 = one hour).
+	// a trust may grant (0 = one hour). enabled: see GitSync.
 	CIAuth struct {
-		MaxTTL time.Duration `yaml:"max_ttl"`
+		Enabled *bool         `yaml:"enabled"`
+		MaxTTL  time.Duration `yaml:"max_ttl"`
 	} `yaml:"ci_auth"`
+	// GitSync: registered Git repositories (kind GitRepository) whose bundles the platform plans
+	// and applies. Like ci_auth it is an integration beside running agents, so it is off until
+	// enabled is true. Left out, it stays on where it is already in use (see app.OptIn).
+	GitSync struct {
+		Enabled *bool `yaml:"enabled"`
+	} `yaml:"git_sync"`
 	// Credentials: secrets tenants bring through the API (PUT /v1/credentials/{name}), encrypted
 	// at rest under key (64 hex characters or the base64 of 32 bytes; `openssl rand -hex 32`).
 	// Empty disables the API; `secret:NAME` then resolves from the secrets provider alone.

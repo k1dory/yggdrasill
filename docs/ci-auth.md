@@ -99,12 +99,16 @@ the `SANDBOXD_URL` variable, are then all the repository needs.
 
 ```yaml
 ci_auth:
+  enabled: true   # off by default; left out, on where max_ttl is set or CITrusts exist
   max_ttl: 1h     # caps spec.ttl of every trust (default 1h)
 auth_limit:       # per client address: CI exchanges and failed bearer tokens
   burst: 30       # attempts at once (default 30)
   every: 1s       # one more per interval (default 1s)
   off: false      # true behind a proxy that hides client addresses
 ```
+
+In the chart these are `sandboxd.ciAuth.enabled` and `sandboxd.ciAuth.maxTTL`. While it is off,
+the exchange and `/v1/citrusts` answer 503 and a bundle with a `CITrust` is refused.
 
 CI authentication needs the key service (`api_keys`), which is always on. The exchange route
 takes no bearer token.

@@ -39,6 +39,26 @@ type Deps struct {
 	Fetch gitsync.Fetcher
 	// CITrustMaxTTL caps the key lifetime a CITrust may grant (0: one hour).
 	CITrustMaxTTL time.Duration
+	// GitSyncOff and CIAuthOff leave out the integrations beside running agents: their routes
+	// answer 503, bundles with their kinds are refused, no worker runs. See OptIn.
+	GitSyncOff, CIAuthOff bool
+}
+
+// OptIn decides whether an integration runs. The setting decides when it is there; without it
+// the integration is off, unless this installation already uses it: it is configured otherwise,
+// or live items of its kind exist (an upgrade must not switch off what works).
+func OptIn(ctx context.Context, st store.Catalog, setting *bool, configured bool, kind string) (bool, error) {
+	if setting != nil {
+		return *setting, nil
+	}
+	if configured {
+		return true, nil
+	}
+	items, err := st.ListKind(ctx, kind)
+	if err != nil {
+		return false, fmt.Errorf("is %s in use: %w", kind, err)
+	}
+	return len(items) > 0, nil
 }
 
 // Services is the assembled set. Guard is what every ownership decision goes through.
@@ -50,9 +70,9 @@ type Services struct {
 	Catalog     *catalog.Service
 	Planner     plan.Deps         // validates bundles against the same store, policies, images and secrets
 	Applier     *apply.Controller // applies planned bundles, one step per transaction, continued by key
-	GitRepos    *gitrepo.Service  // registered repositories (kind GitRepository)
+	GitRepos    *gitrepo.Service  // registered repositories (kind GitRepository); nil when off, as GitSync
 	GitSync     *gitsync.Service  // checks and syncs them through Applier
-	CITrusts    *citrust.Service  // what CI jobs may act as a tenant (kind CITrust)
+	CITrusts    *citrust.Service  // what CI jobs may act as a tenant (kind CITrust); nil when off
 }
 
 // Wire builds the services, loads their snapshots and installs the guard and the quotas on the
@@ -76,7 +96,14 @@ func Wire(ctx context.Context, d Deps) (*Services, error) {
 	}
 	d.Orch.Policies = guard
 	d.Orch.Quotas = limits{tenants: tset, bindings: bind}
-	planner := plan.Deps{Store: d.Store, Policies: d.Policies, Images: d.Orch.Cfg, Secrets: d.Secrets, Defaults: defaults, CITrustMaxTTL: d.CITrustMaxTTL}
+	disabled := map[string]string{}
+	if d.GitSyncOff {
+		disabled[model.KindGitRepository] = "git_sync.enabled"
+	}
+	if d.CIAuthOff {
+		disabled[model.KindCITrust] = "ci_auth.enabled"
+	}
+	planner := plan.Deps{Store: d.Store, Policies: d.Policies, Images: d.Orch.Cfg, Secrets: d.Secrets, Defaults: defaults, CITrustMaxTTL: d.CITrustMaxTTL, Disabled: disabled}
 	replica := d.Replica
 	if replica == "" {
 		replica = fmt.Sprintf("replica-%d", time.Now().UnixNano())
@@ -87,16 +114,21 @@ func Wire(ctx context.Context, d Deps) (*Services, error) {
 	if fetch == nil {
 		fetch = gitsync.CLI{}
 	}
-	return &Services{
+	out := &Services{
 		Guard: guard, Bindings: bind, Tenants: tset, Connections: conns,
-		Catalog:  svc.Catalog,
-		Planner:  planner,
-		Applier:  applier,
-		GitRepos: svc.GitRepos,
-		CITrusts: svc.CITrusts,
-		GitSync: &gitsync.Service{Store: d.Store, Jobs: d.Store, Lock: d.Store.WithTenantLock, Repos: svc.GitRepos, Secrets: d.Secrets, Fetch: fetch, Applier: applier,
-			Reporter: gitsync.RESTReporter{}, Emit: emitter(d), Replica: replica, Log: d.Log},
-	}, nil
+		Catalog: svc.Catalog,
+		Planner: planner,
+		Applier: applier,
+	}
+	if !d.GitSyncOff {
+		out.GitRepos = svc.GitRepos
+		out.GitSync = &gitsync.Service{Store: d.Store, Jobs: d.Store, Lock: d.Store.WithTenantLock, Repos: svc.GitRepos, Secrets: d.Secrets, Fetch: fetch, Applier: applier,
+			Reporter: gitsync.RESTReporter{}, Emit: emitter(d), Replica: replica, Log: d.Log}
+	}
+	if !d.CIAuthOff {
+		out.CITrusts = svc.CITrusts
+	}
+	return out, nil
 }
 
 // Watch runs the snapshot refresh loops and the webhook job worker until ctx ends.
@@ -104,7 +136,9 @@ func (s *Services) Watch(ctx context.Context, log *slog.Logger) {
 	go s.Bindings.Watch(ctx, log)
 	go s.Tenants.Watch(ctx, log)
 	go s.Connections.Watch(ctx, log)
-	go s.GitSync.Run(ctx)
+	if s.GitSync != nil {
+		go s.GitSync.Run(ctx)
+	}
 }
 
 // API is what the services are installed on (httpapi.Platform).
