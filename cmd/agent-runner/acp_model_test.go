@@ -220,10 +220,10 @@ func assertAnswered(t *testing.T, lines []string, seen []gatewayRequest, answer,
 }
 
 // codex-acp's model calls go through the bridge with the pod's certificate: a request reaches
-// the gateway's OpenAI host at /v1/responses carrying the profile's placeholder key. The test
-// gateway does not play the Responses API, so only the arrival is checked. Runs in the agent
-// image's check (hack/ci/images.sh) or with CODEX_ACP_TEST_BIN.
-func TestACPCodexExampleReachesTheModelThroughTheGateway(t *testing.T) {
+// the gateway's OpenAI host at /v1/responses carrying the profile's placeholder key, and the
+// answer comes back into the transcript with the turn's usage. Runs in the agent image's check
+// (hack/ci/images.sh) or with CODEX_ACP_TEST_BIN.
+func TestACPCodexExampleAnswersThroughTheGateway(t *testing.T) {
 	bin := os.Getenv("CODEX_ACP_TEST_BIN")
 	if bin == "" && os.Getenv("ACP_TEST_NETWORK") == "none" {
 		bin, _ = exec.LookPath("codex-acp")
@@ -234,10 +234,9 @@ func TestACPCodexExampleReachesTheModelThroughTheGateway(t *testing.T) {
 	if runOfflineInNetns(t) {
 		return
 	}
-	lines, seen := modelCallThroughGateway(t, "environment-codex-acp.yaml", "codex-acp", bin, "api.openai.com",
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"error":{"message":"test gateway"}}`, http.StatusServiceUnavailable)
-		}))
+	lines, seen := modelCallThroughGateway(t, "environment-codex-acp.yaml", "codex-acp", bin, "api.openai.com", responsesAnswer("pong-from-the-gateway"))
+	assertAnswered(t, lines, seen, "pong-from-the-gateway", "api.openai.com")
+	assertTurnUsage(t, lines)
 	for _, r := range seen {
 		if strings.HasSuffix(r.Path, "/v1/responses") && r.ClientCN == "sandbox-test/1" && r.SNI == "api.openai.com" &&
 			r.Authorization == "Bearer placeholder-the-gateway-injects-the-real-key" {
@@ -249,9 +248,9 @@ func TestACPCodexExampleReachesTheModelThroughTheGateway(t *testing.T) {
 
 // The ChatGPT-subscription profile's model calls go through the bridge to chatgpt.com's Codex
 // backend with the pod's certificate and the provider's placeholder as the bearer (the gateway
-// swaps it for the tenant's token), not the placeholder of the login codex-acp needs. Runs in the
-// agent image's check or with CODEX_ACP_TEST_BIN.
-func TestACPCodexChatGPTExampleReachesTheModelThroughTheGateway(t *testing.T) {
+// swaps it for the tenant's token), not the placeholder of the login codex-acp needs, and the
+// answer comes back. Runs in the agent image's check or with CODEX_ACP_TEST_BIN.
+func TestACPCodexChatGPTExampleAnswersThroughTheGateway(t *testing.T) {
 	bin := os.Getenv("CODEX_ACP_TEST_BIN")
 	if bin == "" && os.Getenv("ACP_TEST_NETWORK") == "none" {
 		bin, _ = exec.LookPath("codex-acp")
@@ -262,10 +261,9 @@ func TestACPCodexChatGPTExampleReachesTheModelThroughTheGateway(t *testing.T) {
 	if runOfflineInNetns(t) {
 		return
 	}
-	lines, seen := modelCallThroughGateway(t, "environment-codex-chatgpt.yaml", "codex-acp", bin, "chatgpt.com",
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"error":{"message":"test gateway"}}`, http.StatusServiceUnavailable)
-		}))
+	lines, seen := modelCallThroughGateway(t, "environment-codex-chatgpt.yaml", "codex-acp", bin, "chatgpt.com", responsesAnswer("pong-from-the-gateway"))
+	assertAnswered(t, lines, seen, "pong-from-the-gateway", "chatgpt.com")
+	assertTurnUsage(t, lines)
 	for _, r := range seen {
 		if strings.HasPrefix(r.Path, "/backend-api/codex/") && r.ClientCN == "sandbox-test/1" && r.SNI == "chatgpt.com" &&
 			r.Authorization == "Bearer placeholder-the-gateway-injects-the-real-token" {
