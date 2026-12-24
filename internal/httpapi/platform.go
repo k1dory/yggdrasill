@@ -843,7 +843,8 @@ func (p *Platform) createRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Task string `json:"task"`
+		Task  string `json:"task"`
+		Model string `json:"model"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeBodyErr(w, err)
@@ -853,7 +854,7 @@ func (p *Platform) createRun(w http.ResponseWriter, r *http.Request) {
 		writeKeyedRun(w, run, err)
 		return
 	}
-	run, err := p.Orch.CreateRun(r.Context(), r.PathValue("id"), req.Task)
+	run, err := p.Orch.CreateRunOn(r.Context(), r.PathValue("id"), req.Task, req.Model)
 	if err != nil {
 		if run, ok, kerr := p.keyedRun(r, r.PathValue("id"), true); kerr != nil || ok {
 			writeKeyedRun(w, run, kerr)

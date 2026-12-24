@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -44,6 +45,7 @@ const MaxSessionMetaSize = 16 << 10
 // authMethodRe is what an ACP authentication method or session mode id may look like
 // (spec.harness.auth_method, spec.harness.mode).
 var authMethodRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
+var modelNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}$`)
 
 // Errors the API maps to status codes (shared by every resource kind, see package resource).
 var (
@@ -157,6 +159,9 @@ func validateHarnessFiles(files map[string]string) error {
 type ModelSpec struct {
 	Name string            `yaml:"name,omitempty" json:"name,omitempty"` // exported by the platform as SANDBOX_MODEL / ANTHROPIC_MODEL
 	Env  map[string]string `yaml:"env,omitempty" json:"env,omitempty"`   // e.g. ANTHROPIC_BASE_URL; platform names are refused
+	// Allowed are the models a message or a run may ask for instead of Name (which always may be).
+	// Empty: Name alone.
+	Allowed []string `yaml:"allowed,omitempty" json:"allowed,omitempty"`
 }
 
 // ResourcesSpec sizes the pod and its workspace. Quantities are Kubernetes quantities, must be
@@ -320,6 +325,17 @@ func (s *Service) validate(ctx context.Context, kind, tenant string, raw json.Ra
 			}
 		default:
 			return nil, fmt.Errorf("%w: spec.harness.mcp must be %s or %s", ErrInvalid, harness.MCPAuto, harness.MCPAlways)
+		}
+		if len(e.Model.Allowed) > 0 && e.Model.Name == "" {
+			return nil, fmt.Errorf("%w: spec.model.allowed needs spec.model.name, the model used when none is asked for", ErrInvalid)
+		}
+		if len(e.Model.Allowed) > 64 {
+			return nil, fmt.Errorf("%w: spec.model.allowed: at most 64 models", ErrInvalid)
+		}
+		for i, m := range e.Model.Allowed {
+			if !modelNameRe.MatchString(m) || slices.Contains(e.Model.Allowed[:i], m) {
+				return nil, fmt.Errorf("%w: spec.model.allowed: %q must be a model name (letters, digits, . _ : / @ + [ ] -, at most 128) listed once", ErrInvalid, m)
+			}
 		}
 		switch e.Harness.ToolIO {
 		case "", harness.ToolIOOff, harness.ToolIOInput, harness.ToolIOFull:
@@ -583,7 +599,7 @@ func (s *Service) Resolve(ctx context.Context, tenant, agentRef string, admin bo
 			HarnessMode: es.Harness.Mode, HarnessMCP: es.Harness.MCP, HarnessThoughtLevel: es.Harness.ThoughtLevel,
 			HarnessSessionMeta: sessionMetaJSON(es.Harness.SessionMeta), HarnessInstructions: es.Harness.Instructions,
 			HarnessAskTimeout: intOf(es.Harness.AskTimeout), HarnessToolIO: es.Harness.ToolIO,
-			Model: es.Model.Name, Instructions: as.Instructions, Env: envVars, HarnessFiles: es.Harness.Files,
+			Model: es.Model.Name, AllowedModels: es.Model.Allowed, Instructions: as.Instructions, Env: envVars, HarnessFiles: es.Harness.Files,
 			CPURequest: es.Resources.CPURequest, CPULimit: es.Resources.CPULimit,
 			MemoryRequest: es.Resources.MemoryRequest, MemoryLimit: es.Resources.MemoryLimit,
 			VolumeSize: es.Resources.VolumeSize, RuntimeClass: es.RuntimeClass,

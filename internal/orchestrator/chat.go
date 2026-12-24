@@ -28,6 +28,13 @@ const (
 // (the message is its prompt), or starts a fresh conversation when none exists. The run that
 // carries the message is returned with how it was delivered.
 func (o *Orchestrator) Say(ctx context.Context, sandboxID, text string) (run *model.Run, how string, err error) {
+	return o.SayTo(ctx, sandboxID, text, "")
+}
+
+// SayTo is Say to a model of those the sandbox's profile allows ("": the profile's own). An ACP
+// conversation changes the model between two turns; for another harness, or a runner that cannot, a
+// message for another model than the run's becomes the next run.
+func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text, modelName string) (run *model.Run, how string, err error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, "", fmt.Errorf("%w: text is required", ErrBadRequest)
 	}
@@ -43,7 +50,7 @@ func (o *Orchestrator) Say(ctx context.Context, sandboxID, text string) (run *mo
 		if run, how, wake, said, err = o.keyedSaid(ctx, sandboxID); err != nil || said {
 			return err
 		}
-		run, how, wake, err = o.say(ctx, sandboxID, text)
+		run, how, wake, err = o.say(ctx, sandboxID, text, modelName)
 		if err == nil {
 			o.recordSaid(ctx, sandboxID, run, how)
 		}
@@ -57,13 +64,17 @@ func (o *Orchestrator) Say(ctx context.Context, sandboxID, text string) (run *mo
 	return run, how, err
 }
 
-func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.Run, string, bool, error) {
+func (o *Orchestrator) say(ctx context.Context, sandboxID, text, modelName string) (*model.Run, string, bool, error) {
 	sb, err := o.Store.GetSandbox(ctx, sandboxID)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if sb.Status == model.StatusDeleting {
 		return nil, "", false, fmt.Errorf("%w: sandbox is being deleted", ErrConflict)
+	}
+	requested, err := requestedModel(sb, modelName)
+	if err != nil {
+		return nil, "", false, err
 	}
 	runs, err := o.Store.ListRuns(ctx, sandboxID)
 	if err != nil {
@@ -91,7 +102,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.
 	// with this message.
 	asleep := sb.Status == model.StatusSleeping || sb.Status == model.StatusError
 	if active != nil && !o.streamsInput(sb) {
-		if newest.Status == model.RunQueued {
+		if newest.Status == model.RunQueued && newest.RequestedModel == requested {
 			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text)
 			if err == nil {
 				o.Touch(ctx, sandboxID)
@@ -104,7 +115,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.
 		}
 		// The session of the run it continues is known once that run has spoken; NextRun
 		// resolves it when this one starts.
-		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage})
+		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, RequestedModel: requested})
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -117,29 +128,31 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string) (*model.
 		if err != nil {
 			return nil, "", false, err
 		}
-		if closing && newest.ID == active.ID {
-			r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: active.ID, Session: active.Session, Mode: model.RunMessage})
+		// A message that could not join the run in progress (closing, another model) is a run of its
+		// own, and what is said after it comes after it.
+		if newest.Status == model.RunQueued && (closing || newest.Mode == model.RunMessage) {
+			active, closing = newest, false
+		}
+		if closing || !o.takes(sb, active, requested) {
+			r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, RequestedModel: requested})
 			if err != nil {
 				return nil, "", false, err
 			}
 			return r, DeliveredResumed, wake, nil
 		}
-		if closing {
-			active = newest
-		}
-		if err := o.input(ctx, sandboxID, active.ID, text); err != nil {
+		if err := o.input(ctx, sandboxID, active.ID, text, &requested); err != nil {
 			return nil, "", false, err
 		}
 		return active, DeliveredInput, asleep, nil
 	}
 	if last != nil {
-		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage})
+		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, RequestedModel: requested})
 		if err != nil {
 			return nil, "", false, err
 		}
 		return r, DeliveredResumed, wake, nil
 	}
-	r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text})
+	r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, RequestedModel: requested})
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -309,15 +322,15 @@ func (o *Orchestrator) message(ctx context.Context, e model.Event, runs map[stri
 			m.Role, m.Text = model.RoleSystem, "resumed after a rollout (continues run "+r.ResumeOf+")"
 			return m, true
 		}
-		if r.ResumeOf != "" && r.ID == undeliveredID(r.ResumeOf) {
+		if r.ResumeOf != "" && (r.ID == undeliveredID(r.ResumeOf) || r.ID == alsoUndeliveredID(r.ResumeOf)) {
 			// Its messages are in the conversation already, as the input events they came in as.
 			m.Role, m.Text = model.RoleSystem, "run "+r.ResumeOf+" ended before the agent took the last message; it continues in this run"
 			return m, true
 		}
-		m.Role, m.Text = model.RoleUser, r.Task
+		m.Role, m.Text, m.Model = model.RoleUser, r.Task, r.RequestedModel
 		return m, true
 	case model.EventInput:
-		m.Role, m.Text = model.RoleUser, e.Data
+		m.Role, m.Text, m.Model = model.RoleUser, e.Data, e.Model
 		return m, true
 	case model.EventRunOutput:
 		role, text := harness.ParseMessage(e.Data)

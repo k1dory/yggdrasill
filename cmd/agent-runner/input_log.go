@@ -38,21 +38,30 @@ func (c *client) inputLog(runID string) *inputLog {
 // harness's stdin may block until it reads: that one is not waited for under the lock, which every
 // call about the run takes (taken).
 func (l *inputLog) send(w inputSink, id int64, text string) error {
+	return l.sendMessage(w, promptMessage{id: id, text: text})
+}
+
+// sendMessage is send for a message that may ask for a model, which only an ACP conversation heeds.
+func (l *inputLog) sendMessage(w inputSink, m promptMessage) error {
 	if _, ok := w.(queuing); !ok {
-		if err := w.Send(text); err != nil {
+		if err := w.Send(m.text); err != nil {
 			return err
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		l.ids, l.sink = append(l.ids, id), w
+		l.ids, l.sink = append(l.ids, m.id), w
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := w.Send(text); err != nil {
+	if q, ok := w.(*promptQueue); ok {
+		if err := q.SendMessage(m); err != nil {
+			return err
+		}
+	} else if err := w.Send(m.text); err != nil {
 		return err
 	}
-	l.ids, l.sink = append(l.ids, id), w
+	l.ids, l.sink = append(l.ids, m.id), w
 	return nil
 }
 

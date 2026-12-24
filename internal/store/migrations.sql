@@ -413,6 +413,15 @@ CREATE UNLOGGED TABLE IF NOT EXISTS run_partials (
 );
 CREATE INDEX IF NOT EXISTS run_partials_sandbox ON run_partials (sandbox_id);
 
+-- step 17: a model per message
+-- The model a run was asked to start on and the one an input event asks for ('': the profile's),
+-- whether the run's runner can change the model between messages, and the run's usage by model
+-- when it used more than one.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS requested_model text NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS switches_model boolean NOT NULL DEFAULT false;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS usage_by_model jsonb;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

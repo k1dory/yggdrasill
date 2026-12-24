@@ -26,6 +26,7 @@ import (
 //	GET  /v1/sandboxes/{id}/messages/stream   the conversation as SSE: replay, then live
 //	POST /v1/sandboxes/{id}/messages/close    end the open conversation (the run finishes)
 //	POST /v1/sandboxes/{id}/requests/{rid}    answer what the agent asks (a permission, a question)
+//	GET  /v1/sandboxes/{id}/models            the models a message or a run may ask for
 //	GET  /v1/sandboxes/{id}/files?path=&depth= list the workspace
 //	GET  /v1/sandboxes/{id}/files/content?path= read a file
 //	PUT  /v1/sandboxes/{id}/files/content?path= write a file (the body)
@@ -34,6 +35,7 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /v1/sandboxes/{id}/messages", p.auth(p.listMessages))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/messages/stream", p.auth(p.streamMessages))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/messages/close", p.auth(p.closeConversation))
+	mux.HandleFunc("GET /v1/sandboxes/{id}/models", p.auth(p.listModels))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/requests/{request_id}", p.auth(p.idempotent(p.replyRequest)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files", p.auth(p.listFiles))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/files/content", p.auth(p.readFile))
@@ -46,6 +48,8 @@ type MessageRequest struct {
 	// Attachments names workspace files already uploaded (PUT /files/content) that the message
 	// refers to; they are listed after the text so the agent knows where to look.
 	Attachments []string `json:"attachments,omitempty"`
+	// Model is one of GET /models; absent: the profile's own.
+	Model string `json:"model,omitempty"`
 }
 
 // MessageResponse says which run carries the message and how it got there.
@@ -60,7 +64,8 @@ var uploadNameRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 // sendMessage: JSON {text, attachments} or multipart/form-data with a text field and file
 // parts (each written to uploads/<name> in the workspace before the message is sent).
 func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := p.sandbox(w, r); !ok {
+	sb, ok := p.sandbox(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -81,7 +86,11 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 			writeBodyErr(w, err)
 			return
 		}
-		req.Text = r.FormValue("text")
+		req.Text, req.Model = r.FormValue("text"), r.FormValue("model")
+		if err := orchestrator.CheckModel(sb, req.Model); err != nil {
+			writeOrchErr(w, err) // before anything is written to the workspace
+			return
+		}
 		files := r.MultipartForm.File["file"]
 		if len(files) > MaxUploadFiles {
 			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("at most %d files per message", MaxUploadFiles))
@@ -134,12 +143,20 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Under an Idempotency-Key, Say delivers the message once for every attempt: a later one
 	// gets the earlier one's delivery (see Orchestrator.Say).
-	run, delivery, err := p.Orch.Say(r.Context(), id, text)
+	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, req.Model)
 	if err != nil {
 		writeOrchErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, MessageResponse{Run: run, Delivery: delivery, Files: uploaded})
+}
+
+func (p *Platform) listModels(w http.ResponseWriter, r *http.Request) {
+	sb, ok := p.sandbox(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, orchestrator.Models(sb))
 }
 
 // conversationView reads what a reader of the conversation asks for: ?raw and ?tools=full.

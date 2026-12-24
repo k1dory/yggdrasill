@@ -226,7 +226,7 @@ func TestForwardInputRoutesReplies(t *testing.T) {
 	q.onReply = func(d string) { got = d }
 	forwardInput(t.Context(), &client{base: srv.URL, http: srv.Client()}, "r", q, func() {}, newChat(harness.InputACP, time.Minute))
 	if !strings.Contains(got, "req_0123456789abcdef") || len(q.queue) != 0 {
-		t.Fatalf("reply %q, queue %q", got, q.queue)
+		t.Fatalf("reply %q, queue %v", got, q.queue)
 	}
 }
 
@@ -270,7 +270,7 @@ func TestACPCloseGivesUpWaitingRequests(t *testing.T) {
 	q2 := newPromptQueue()
 	forwardInput(t.Context(), &client{base: srv.URL, http: srv.Client()}, "r", q2, func() { cancelled = true }, newChat(harness.InputACP, time.Minute))
 	if !cancelled || !q2.closed || len(q2.queue) != 0 {
-		t.Fatalf("cancel after close: %v closed %v queue %q", cancelled, q2.closed, q2.queue)
+		t.Fatalf("cancel after close: %v closed %v queue %v", cancelled, q2.closed, q2.queue)
 	}
 }
 
