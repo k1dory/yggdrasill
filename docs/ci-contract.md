@@ -141,6 +141,8 @@ docker inspect --format '{{ json .Config.Labels }}' ghcr.io/OWNER/REPO/agent:sha
 
 Implemented: the common targets and scripts above; GitHub, Forgejo and GitLab adapters that
 call them; the GitHub policies workflow and its Forgejo twin on `make ci-policy`.
+They run on pull requests and on pushes to `main` and `dev`; on GitHub and Forgejo a newer push
+to `dev` cancels the run of the older one.
 
 Verified at adoption (2026-10-25):
 

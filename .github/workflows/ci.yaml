@@ -7,7 +7,12 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
+# A newer push to dev cancels the run of the older one. Every other run has a group of its own, so
+# runs of main and of pull requests are neither cancelled nor queued.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
 jobs:
   versions:
     # The matrices and service versions, read from hack/ci/versions.env (the one definition)
