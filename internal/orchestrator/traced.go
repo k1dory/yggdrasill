@@ -52,7 +52,7 @@ func (o *Orchestrator) Sleep(ctx context.Context, id string, force bool) (*model
 // Delete stops the pod, removes the volume and then the record (see deleteSandbox).
 func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	ctx, span := o.span(ctx, "Delete", sandboxAttr(id))
-	return telemetry.End(span, o.deleteSandbox(ctx, id))
+	return telemetry.End(span, o.deleteSandbox(ctx, id, false))
 }
 
 // NextRunFor long-polls for a queued run and hands it to owner (see nextRunFor). No run within

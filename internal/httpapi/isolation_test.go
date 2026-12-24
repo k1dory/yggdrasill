@@ -115,6 +115,8 @@ func init() {
 		attempts["PUT "+p+"/{name}"] = []attempt{{p + "/mine?tenant=alice", `{"spec":{}}`, 403}}
 		attempts["DELETE "+p+"/{name}"] = []attempt{{p + "/mine", nil, 404}, {p + "/mine?tenant=alice", nil, 403}}
 	}
+	attempts["DELETE /v1/sandboxes/{id}/chats/{chat}"] = []attempt{{"/v1/sandboxes/{sb}/chats/main", nil, 403}}
+	attempts["DELETE /v1/sandboxes/{id}/chats/{chat}/messages"] = []attempt{{"/v1/sandboxes/{sb}/chats/main/messages", nil, 403}}
 	// Bindings are the admin's to write: a tenant is refused before the name is looked at.
 	attempts["DELETE /v1/bindings/{name}"] = []attempt{{"/v1/bindings/mine", nil, 403}, {"/v1/bindings/mine?tenant=alice", nil, 403}}
 }

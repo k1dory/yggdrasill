@@ -617,21 +617,10 @@ func (p *Postgres) TouchSandbox(ctx context.Context, id string, at time.Time) er
 	return nil
 }
 
-func (p *Postgres) DeleteSandbox(ctx context.Context, id string) error {
-	tag, err := p.pool.Exec(ctx, `DELETE FROM sandboxes WHERE id=$1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 const runCols = `id, sandbox_id, tenant, slug, task, status, exit_code, created_at, started_at, finished_at,
 	model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns,
 	agent_version, resume_of, session, agent_ref, agent_revision, environment_ref, environment_revision, mode,
-	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model, chat_id`
+	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model, chat_id, erased_at`
 
 func scanRun(row pgx.Row) (*model.Run, error) {
 	var r model.Run
@@ -639,7 +628,7 @@ func scanRun(row pgx.Row) (*model.Run, error) {
 	err := row.Scan(&r.ID, &r.SandboxID, &r.Tenant, &r.Slug, &r.Task, &r.Status, &r.ExitCode, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&u.Model, &u.InputTokens, &u.OutputTokens, &u.CacheRead, &u.CacheWrite, &u.CostUSD, &u.Turns,
 		&r.AgentVersion, &r.ResumeOf, &r.Session, &r.AgentRef, &r.AgentRevision, &r.EnvironmentRef, &r.EnvironmentRevision, &r.Mode,
-		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel, &r.ChatID)
+		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel, &r.ChatID, &r.ErasedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -655,15 +644,15 @@ func (p *Postgres) CreateRun(ctx context.Context, r *model.Run) error {
 
 func createRunIn(ctx context.Context, db pgExec, r *model.Run) error {
 	u := r.Usage
-	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)`,
+	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)`,
 		r.ID, r.SandboxID, r.Tenant, r.Slug, r.Task, r.Status, r.ExitCode, r.CreatedAt, r.StartedAt, r.FinishedAt,
 		u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns,
 		r.AgentVersion, r.ResumeOf, r.Session, r.AgentRef, r.AgentRevision, r.EnvironmentRef, r.EnvironmentRevision, r.Mode,
-		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel, r.ChatID)
+		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel, r.ChatID, r.ErasedAt)
 	if uniqueViolation(err) {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
-	return err
+	return conversationErased(err)
 }
 
 func (p *Postgres) GetRun(ctx context.Context, id string) (*model.Run, error) {
@@ -981,15 +970,17 @@ func (p *Postgres) ReserveIdempotent(ctx context.Context, key, bodyHash string) 
 
 func (p *Postgres) PutIdempotent(ctx context.Context, rec *Idempotent) error {
 	if rec.Token != "" {
-		tag, err := p.pool.Exec(ctx, `UPDATE idempotency SET status=$2, body=$3, created_at=now()
-			WHERE key=$1 AND token=$4 AND status=0`, rec.Key, rec.Status, rec.Body, rec.Token)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("%w: idempotency key is no longer reserved by this attempt", ErrConflict)
-		}
-		return nil
+		return p.putAnswer(ctx, rec, func(db pgExec, body []byte) error {
+			tag, err := db.Exec(ctx, `UPDATE idempotency SET status=$2, body=$3, created_at=now()
+				WHERE key=$1 AND token=$4 AND status=0`, rec.Key, rec.Status, body, rec.Token)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return fmt.Errorf("%w: idempotency key is no longer reserved by this attempt", ErrConflict)
+			}
+			return nil
+		})
 	}
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now()
@@ -2157,10 +2148,11 @@ func (p *Postgres) AppendRunOutput(ctx context.Context, b *OutputBatch) (*Output
 		var sandbox, tenant, slug string
 		var status model.RunStatus
 		var attempt int
+		var erased bool // its conversation was deleted: what it cost still counts, what it says is not kept
 		// The run's row lock serialises the batches of a run: two replicas handling the same
 		// batch at once (a retry racing the original) see each other's progress.
-		err := tx.QueryRow(ctx, `SELECT sandbox_id, tenant, slug, status, attempt FROM runs WHERE id=$1 FOR UPDATE`, b.RunID).
-			Scan(&sandbox, &tenant, &slug, &status, &attempt)
+		err := tx.QueryRow(ctx, `SELECT sandbox_id, tenant, slug, status, attempt, erased_at IS NOT NULL FROM runs WHERE id=$1 FOR UPDATE`, b.RunID).
+			Scan(&sandbox, &tenant, &slug, &status, &attempt, &erased)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && sandbox != b.SandboxID {
 			return ErrNotFound
 		}
@@ -2208,7 +2200,7 @@ func (p *Postgres) AppendRunOutput(ctx context.Context, b *OutputBatch) (*Output
 				return err
 			}
 		}
-		if s := batchSession(rest); s != "" {
+		if s := batchSession(rest); s != "" && !erased {
 			if _, err := tx.Exec(ctx, `UPDATE runs SET session=$2 WHERE id=$1 AND session <> $2`, b.RunID, s); err != nil {
 				return err
 			}
@@ -2230,8 +2222,16 @@ func (p *Postgres) AppendRunOutput(ctx context.Context, b *OutputBatch) (*Output
 				return err
 			}
 		}
-		if err := finishPartialsTx(ctx, tx, b.SandboxID, b.RunID, batchMessages(rest)); err != nil {
-			return err
+		if erased {
+			res.Accepted = len(rest)
+			return faultAt(p, FaultOutput)
+		}
+		// A settled run has no draft to show. Its row must not be held while waiting for an erasure,
+		// which waits for the row (run_partials' trigger).
+		if status == model.RunRunning || status == model.RunQueued {
+			if err := finishPartialsTx(ctx, tx, b.SandboxID, b.RunID, batchMessages(rest)); err != nil {
+				return err
+			}
 		}
 		// The events last: they take the events lock, held to the commit.
 		at := time.Now()
