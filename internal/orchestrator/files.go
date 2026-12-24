@@ -62,6 +62,10 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 	case model.FSList, model.FSRead:
 	case model.FSWrite, model.FSPut:
 		written = req.Path
+	case model.FSGit:
+		if req.Git == nil || hasDotDot(asked.Path) {
+			return nil, fmt.Errorf("%w: a git operation and a path without ..", ErrBadRequest)
+		}
 	case model.FSDelete, model.FSMove:
 		// Cleaning "a/../../b" would delete another path than the one that was meant.
 		if hasDotDot(asked.Path) || hasDotDot(asked.To) {
@@ -96,7 +100,7 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 	}
 	req.Until, req.Versions, req.MaxBytes = time.Now().Add(timeout), true, o.Cfg.Files.MaxFile
 	deadline := time.After(timeout)
-	if req.Op == model.FSDelete || req.Op == model.FSMove {
+	if req.Op == model.FSDelete || req.Op == model.FSMove || req.Op == model.FSGit && req.Git.Do == model.GitDoPull {
 		if req.Instance, err = o.awaitInstance(ctx, sandboxID, deadline); err != nil {
 			return nil, err
 		}

@@ -621,6 +621,41 @@ A file request on a sleeping sandbox wakes it (pass `?wake=false` to get 409 ins
 up to three minutes for the pod; on a running sandbox the wait is one minute (504 on timeout).
 Requests older than ten minutes are not served: whoever asked has stopped waiting.
 
+## Git: history and state of the checkout
+
+`/v1/sandboxes/{id}/git/…` looks at the repository a path of the workspace is in (`?path=`; without it
+the sandbox's checkout), and brings it up to date. Commit, push and any other git are the agent's.
+
+| Call | Answer |
+| --- | --- |
+| `GET /git/status` | branch, commit, origin without credentials, changed files, `ahead`/`behind` as last fetched |
+| `GET /git/commits?limit=` | last commits of the checkout and of origin's default branch, `pushed` tells which |
+| `GET /git/history?path=` | commits that changed a file, across renames, with its path in each |
+| `GET /git/content?path=&rev=` | the file as it was in a commit |
+| `GET /git/diff?path=&rev=` | what is not committed, unknown files as added; with `rev` what that commit changed. Cut after 1 MiB, `truncated` says so |
+| `POST /git/pull` `{"path", "branch", "sha"}` | the branch goes forward to origin's, or to `sha` of it |
+
+**No command of the repository runs.** The agent, or whoever wrote the repository, may have set hooks,
+filters, textconv, external diffs, fsmonitor or a credential helper. The runner does not switch them
+off one by one: git works in a git directory made for the request, with a configuration of the runner's
+own, on the repository's objects and a copy of its index. A repository whose `.git`, objects or
+alternates lead outside the workspace is refused (`unsupported_repository`).
+
+**Pull** goes forward or changes nothing: 409 with `local_changes`, `diverged`, `other_branch`,
+`commit_not_found`, `no_upstream`, `repository_busy`, `run_active`, `filters_in_use`. A file git does not
+have counts as `local_changes` when an incoming one would take its place, an ignored one as well. A
+commit that is there already is a success with `updated: false`, so the call can be repeated.
+
+- It does not start while a run is active, and an open conversation is an active run until it is closed
+  (`POST /messages/close`) or idle for long enough. A run that comes meanwhile waits for the pull.
+- Origin is asked over https only and redirects are not followed, so credentials in its address go to
+  its host alone; they are in no answer.
+- Files behind a filter, as with git-lfs, are refused: the filter is a command, and without it they would
+  have the wrong content.
+- A pod that dies during a pull leaves files of both commits. A journal in the git directory names the
+  two, and the next pull first puts back what the old one had written, then starts anew. A file with any
+  other content was changed since: 409 `local_changes`, and it is left alone.
+
 ## Services: a server behind the preview
 
 A dev server the agent starts itself ends with its run. One that is to stay is declared:

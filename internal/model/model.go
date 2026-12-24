@@ -515,7 +515,7 @@ var ConversationEvents = []string{EventRunQueued, EventInput, EventRunOutput, Ev
 // asks the running pod to perform in its workspace. Paths are relative to /workspace.
 type FSRequest struct {
 	ID    string `json:"id"`
-	Op    string `json:"op"` // list | read | write | put | delete | move
+	Op    string `json:"op"` // list | read | write | put | delete | move | git
 	Path  string `json:"path"`
 	Depth int    `json:"depth,omitempty"` // list: levels below Path to include (1 = Path's entries)
 	Blob  string `json:"blob,omitempty"`  // write: the blob holding the content to write
@@ -533,6 +533,8 @@ type FSRequest struct {
 	// Instance: only the runner of this instance does it (delete, move). To the runner of the next
 	// one it would look as if somebody else had been there.
 	Instance int `json:"instance,omitempty"`
+
+	Git *GitRequest `json:"git,omitempty"` // git
 }
 
 // FSEntry is one entry of a listing.
@@ -552,7 +554,7 @@ type FSResult struct {
 	Error       string    `json:"error,omitempty"`
 	Entries     []FSEntry `json:"entries,omitempty"`      // list
 	Truncated   bool      `json:"truncated,omitempty"`    // list: more entries than the limit
-	Blob        string    `json:"blob,omitempty"`         // read: the blob holding the content
+	Blob        string    `json:"blob,omitempty"`         // read, git: the blob holding the content or the answer
 	Size        int64     `json:"size,omitempty"`         // read / write
 	ContentType string    `json:"content_type,omitempty"` // read
 	Mode        string    `json:"mode,omitempty"`         // read, write, put: the file's permissions now, octal
@@ -570,6 +572,7 @@ const (
 	FSPut    = "put"
 	FSDelete = "delete"
 	FSMove   = "move"
+	FSGit    = "git" // GitRequest; the answer is a blob
 )
 
 // FSUnknownOp begins a runner's answer to an operation it does not know.
