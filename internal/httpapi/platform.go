@@ -1307,6 +1307,11 @@ func writeErrWith(w http.ResponseWriter, status int, base ErrorBody, err error) 
 	}
 	base.RequestID = w.Header().Get("X-Request-Id")
 	base.Error = err.Error()
+	if status == http.StatusNotFound && base.Error == store.ErrNotFound.Error() {
+		if sw := loggedWriter(w); sw != nil && sw.path != "" {
+			base.Error += ": " + sw.path // the bare sentinel does not say what is missing
+		}
+	}
 	if status == http.StatusInternalServerError {
 		noteInternal(w, err)
 		base.Error = "internal error"
@@ -1321,10 +1326,18 @@ func writeErrWith(w http.ResponseWriter, status int, base ErrorBody, err error) 
 // noteInternal hands the detail of a 500 to the request log line (logRequests), or logs it on
 // its own when the writer is not under logRequests.
 func noteInternal(w http.ResponseWriter, err error) {
+	if sw := loggedWriter(w); sw != nil {
+		sw.err = err
+		return
+	}
+	slog.Default().Error("internal error", "rid", w.Header().Get("X-Request-Id"), "err", err)
+}
+
+// loggedWriter finds the writer of logRequests under w; nil when the handler is not under it.
+func loggedWriter(w http.ResponseWriter) *statusWriter {
 	for cur := w; cur != nil; {
 		if sw, ok := cur.(*statusWriter); ok && sw.log {
-			sw.err = err
-			return
+			return sw
 		}
 		u, ok := cur.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
@@ -1332,7 +1345,7 @@ func noteInternal(w http.ResponseWriter, err error) {
 		}
 		cur = u.Unwrap()
 	}
-	slog.Default().Error("internal error", "rid", w.Header().Get("X-Request-Id"), "err", err)
+	return nil
 }
 
 func writeOrchErr(w http.ResponseWriter, err error) {
@@ -1464,8 +1477,9 @@ func (q *query) oneOf(name, def string, allowed ...string) string {
 type statusWriter struct {
 	http.ResponseWriter
 	code int
-	log  bool  // the request log line's writer (logRequests)
-	err  error // what failed inside, for that line (writeErr on a 500)
+	log  bool   // the request log line's writer (logRequests)
+	err  error  // what failed inside, for that line (writeErr on a 500)
+	path string // what was asked for, for a bare 404 (writeErr)
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
@@ -1507,7 +1521,7 @@ func logObserved(log *slog.Logger, observe func(r *http.Request, code int, took 
 		trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("request_id", rid))
 		ids := &requestIDs{}
 		r = r.WithContext(context.WithValue(r.Context(), requestIDsKey{}, ids))
-		sw := &statusWriter{ResponseWriter: w, code: 200, log: true}
+		sw := &statusWriter{ResponseWriter: w, code: 200, log: true, path: r.URL.Path}
 		start := time.Now()
 		next.ServeHTTP(sw, r)
 		took := time.Since(start)
