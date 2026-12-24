@@ -147,18 +147,43 @@ deletion (409 for the deletion) or refused (404), or, when the chat was only emp
 the new conversation.
 
 **Erased:** tasks, messages (those the agent has not taken included), output, tool calls, requests and
-replies, drafts, the session id, the chat's title, and the copies in the stored answers of requests
+replies, drafts, the session id (kept, for the sandbox's runner alone, until the session is erased
+from the volume, see below), the chat's title, and the copies in the stored answers of requests
 with an `Idempotency-Key` (a retry still gets its answer, without the text).
 
 **Kept:** the run without its text: usage, cost, model, times, status, `erased_at`. `GET /v1/usage`
 answers as before: gateway decisions stay as rows without their data, and so do the sandbox's status
 changes. A `chat.erased` event tells readers of the log to drop what they show.
 
+**Erased from the sandbox's volume, by its runner:** the agent's sessions of the chat's runs, and the
+attachments in `uploads/` its messages list, unless a message of another conversation of the sandbox
+names the file (one the event retention removed no longer counts). The runner does it between runs and before it takes the next one. The answer to the
+deletion does not wait for that. A sleeping sandbox is not woken: it is done at its next start, before
+the first run. Under a runner of an older release it waits for a newer one. What cannot be erased is
+tried again, at least hourly, and does not keep runs from starting; the pod's log says so. A run
+waits for the erasure about a minute at most: with much to erase, or an agent's command that hangs, the
+rest is done after it.
+
+| Agent | What goes |
+|---|---|
+| Claude Code | `~/.claude/projects/<directory>/<session>.jsonl`, the `<session>` directory beside it (subagents, large tool results), and the session's entries in `file-history`, `session-env`, `tasks`, `todos`, `debug` |
+| Codex | what `codex delete --force <session>` deletes: the rollout file, archived or not, and the thread in its database |
+| OpenCode | what `opencode session delete --standalone <session>` deletes |
+| Hermes | what `hermes sessions delete --yes <session>` deletes |
+
+Only by the exact session id, only in the agent's home, and never through a symbolic link.
+
 **Not erased by any of this:**
 
-- Files in the workspace, attachments in `uploads/` among them, and what the agent keeps in its
-  home directory: session files with the whole conversation, memory. They are on the sandbox's
-  volume, shared by its chats, and go with the sandbox. An agent can still read them.
+- The agent's memory (`~/.claude/projects/<directory>/memory`, `~/.codex/memories`,
+  `~/.hermes/memories`, instruction files): it is shared by the sandbox's conversations, and may hold
+  what the agent noted in the deleted one.
+- Files the agent made or copied in the workspace, attachments from elsewhere than `uploads/`, and
+  attachments of messages the event retention had already removed.
+- What the agents' programs leave: their own logs (`~/.hermes/logs`, OpenCode's `log`), temporary files
+  until the pod ends, and, in the databases of Codex, OpenCode and Hermes, the bytes of deleted rows
+  until the space is used again.
+- Sessions of an agent other than these four, and of conversations deleted before this release.
 - File listings and paths of the files API: only with the whole sandbox.
 - Logs: the harness's own output is in the pod's log, and in whatever collects it, along with the
   gateway's and access logs and exported traces. Runners of older releases also log the first 80

@@ -22,6 +22,7 @@ type RunDelivery interface {
 	Chats
 	Services
 	Erasures
+	AgentFiles
 	// AppendRunOutput stores a batch of output lines of a run with the usage and session they
 	// carry, in one transaction. With a BatchID, the batch's progress is recorded in the same
 	// transaction and a repeated call (a retry after a lost response, on any replica, even

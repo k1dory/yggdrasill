@@ -65,6 +65,7 @@ func (o *Orchestrator) NextRunFor(ctx context.Context, sandboxID, owner string, 
 type Runner struct {
 	Owner         string
 	SwitchesModel bool // it puts the agent on the model a run or a message asks for
+	ErasesFiles   bool // it erases what AgentErasures names, and nothing of that has just failed
 }
 
 // NextRunOf is NextRunFor for a runner that says what it can do.

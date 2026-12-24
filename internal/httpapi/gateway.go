@@ -49,6 +49,8 @@ func (g *Gateway) routes() *routeMux {
 	mux.HandleFunc("POST /agent/runs/{run}/partial", g.agent(g.partial))
 	mux.HandleFunc("GET /agent/runs/{run}/input", g.agent(g.pollInput))
 	mux.HandleFunc("POST /agent/runs/{run}/finish", g.agent(g.finish))
+	mux.HandleFunc("GET /agent/erasures", g.agent(g.agentErasures))
+	mux.HandleFunc("DELETE /agent/erasures/{erasure}", g.agent(g.agentErased))
 	mux.HandleFunc("GET /agent/fs/requests", g.agent(g.fsRequests))
 	mux.HandleFunc("POST /agent/fs/results", g.agent(g.fsResult))
 	mux.HandleFunc("GET /agent/services", g.agent(g.services))
@@ -128,7 +130,8 @@ func waitParam(r *http.Request) time.Duration {
 
 func (g *Gateway) nextRun(w http.ResponseWriter, r *http.Request, id *identity.Identity) {
 	run, err := g.Orch.NextRunOf(r.Context(), id.SandboxID, orchestrator.Runner{Owner: runOwner(id),
-		SwitchesModel: slices.Contains(r.Header.Values("X-Runner-Can"), "switch-model")}, waitParam(r))
+		SwitchesModel: slices.Contains(r.Header.Values("X-Runner-Can"), "switch-model"),
+		ErasesFiles:   slices.Contains(r.Header.Values("X-Runner-Can"), "erase-files")}, waitParam(r))
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, r.Context().Err()) && err != nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -2200,7 +2200,7 @@ func (p *Postgres) AppendRunOutput(ctx context.Context, b *OutputBatch) (*Output
 				return err
 			}
 		}
-		if s := batchSession(rest); s != "" && !erased {
+		if s := batchSession(rest); s != "" { // of an erased run: kept only to be erased (step 21)
 			if _, err := tx.Exec(ctx, `UPDATE runs SET session=$2 WHERE id=$1 AND session <> $2`, b.RunID, s); err != nil {
 				return err
 			}

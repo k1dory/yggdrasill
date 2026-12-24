@@ -101,6 +101,9 @@ func (p *Postgres) EraseChat(ctx context.Context, sandboxID, chat string, drop b
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		if err := eraseUploadsTx(ctx, tx, sandboxID, chat); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE runs SET task='', session='', erased_at=now() WHERE sandbox_id=$1 AND chat_id=$2 AND erased_at IS NULL`, sandboxID, chat); err != nil {
 			return err
 		}
@@ -373,6 +376,7 @@ func (m *Memory) EraseChat(_ context.Context, sandboxID, chat string, drop bool)
 		}
 	}
 	now := time.Now()
+	m.eraseUploadsLocked(sandboxID, chat)
 	m.eraseRunsLocked(sandboxID, chat, now)
 	if c != nil && drop {
 		c.Title, c.ErasedAt = "", &now
@@ -383,6 +387,7 @@ func (m *Memory) EraseChat(_ context.Context, sandboxID, chat string, drop bool)
 func (m *Memory) eraseRunsLocked(sandboxID, chat string, now time.Time) {
 	for _, r := range m.runs {
 		if r.SandboxID == sandboxID && (chat == EveryChat || r.ChatID == chat) && r.ErasedAt == nil {
+			m.eraseAgentLocked(sandboxID, model.EraseSession, r.Session)
 			r.Task, r.Session, r.ErasedAt = "", "", &now
 		}
 	}
@@ -431,6 +436,7 @@ func (m *Memory) DeleteSandbox(_ context.Context, id string) error {
 	}
 	delete(m.sandboxes, id)
 	delete(m.services, id)
+	m.dropAgentLocked(id, func(model.AgentErasure) bool { return true })
 	m.chats = slices.DeleteFunc(m.chats, func(c model.Chat) bool { return c.SandboxID == id })
 	return nil
 }

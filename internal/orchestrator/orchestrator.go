@@ -1175,6 +1175,14 @@ func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID string, runner 
 			}
 			continue
 		}
+		// The runner first erases what a deleted conversation left, then asks again.
+		if runner.ErasesFiles {
+			if left, err := o.Store.HasAgentErasures(ctx, sandboxID); err != nil {
+				return nil, err
+			} else if left {
+				return nil, store.ErrNotFound
+			}
+		}
 		// run.start was emitted by the claim being handed out again: the run is the same one.
 		if r, err := o.Store.ReclaimRun(ctx, sandboxID, runner.Owner); err == nil {
 			return r, nil
