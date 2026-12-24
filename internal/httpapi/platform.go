@@ -218,7 +218,7 @@ func (p *Platform) routes() *routeMux {
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/preview", p.auth(p.setPreview))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/preview/ticket", p.auth(p.previewTicket))
 	mux.HandleFunc("GET /v1/policies", p.auth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, p.Policies.Slugs())
+		writeJSON(w, http.StatusOK, p.slugsFor(principalOf(r)))
 	}))
 	mux.HandleFunc("GET /v1/usage", p.auth(p.usage))
 	mux.HandleFunc("GET /v1/trace", p.auth(p.trace))
@@ -252,12 +252,24 @@ func (p *Platform) rollout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// slugsFor lists the policies the caller may create a sandbox with, by the guard that decides
+// it at creation: every one for the admin. The names of others' policies are not a tenant's.
+func (p *Platform) slugsFor(pr Principal) []string {
+	out := []string{}
+	for _, slug := range p.Policies.Slugs() {
+		if pr.admin() || p.Orch.Policies == nil || p.Orch.Policies.AllowedFor(slug, pr.Tenant) {
+			out = append(out, slug)
+		}
+	}
+	return out
+}
+
 // version answers GET /v1/version: what this control plane runs and what agents it hands out.
 func (p *Platform) version(w http.ResponseWriter, r *http.Request) {
 	cfg := p.Orch.Cfg
 	envs := map[string]string{}
 	if p.Policies != nil && cfg.EnvVersion != nil {
-		for _, slug := range p.Policies.Slugs() {
+		for _, slug := range p.slugsFor(principalOf(r)) {
 			envs[slug] = cfg.EnvVersion(&model.Sandbox{Slug: slug, AgentVersion: cfg.DefaultAgentVersion})
 		}
 	}
@@ -438,6 +450,11 @@ func (p *Platform) idempotentUpload(next http.HandlerFunc) http.HandlerFunc {
 	return p.keyed(true, next)
 }
 
+// maxIdempotencyKey bounds the Idempotency-Key header (400 over it).
+const maxIdempotencyKey = 200
+
+var errKeyTooLong = fmt.Errorf("Idempotency-Key longer than %d bytes", maxIdempotencyKey)
+
 func (p *Platform) keyed(uploads bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
@@ -445,8 +462,8 @@ func (p *Platform) keyed(uploads bool, next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if len(key) > 200 {
-			writeErr(w, http.StatusBadRequest, errors.New("Idempotency-Key longer than 200 bytes"))
+		if len(key) > maxIdempotencyKey {
+			writeErr(w, http.StatusBadRequest, errKeyTooLong)
 			return
 		}
 		hash, legacy, err := requestHash(w, r, uploads)
@@ -1250,6 +1267,7 @@ type ErrorBody struct {
 	Plan      any    `json:"plan,omitempty"`
 	Rollback  any    `json:"rollback,omitempty"`
 	Apply     any    `json:"apply,omitempty"`
+	KeyID     string `json:"key_id,omitempty"` // the API key an Idempotency-Key issued before
 }
 
 // Stable error codes (see openapi.yaml → Error). Most follow from the status (codeFor); the

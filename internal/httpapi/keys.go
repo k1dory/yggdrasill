@@ -71,7 +71,22 @@ func (p *Platform) keyRoutes(mux *routeMux) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		k, secret, err := p.Keys.Create(r.Context(), tenant, req.Name, ttl, principalOf(r).Subject)
+		var k *model.APIKey
+		var secret string
+		// Not p.idempotent: that stores the answer, and this answer is a secret.
+		if key := r.Header.Get("Idempotency-Key"); len(key) > maxIdempotencyKey {
+			writeErr(w, http.StatusBadRequest, errKeyTooLong)
+			return
+		} else if key != "" {
+			k, secret, err = p.Keys.CreateOnce(r.Context(), tenant, req.Name, ttl, principalOf(r).Subject, key)
+		} else {
+			k, secret, err = p.Keys.Create(r.Context(), tenant, req.Name, ttl, principalOf(r).Subject)
+		}
+		var issuedBefore *apikeys.IssuedError
+		if errors.As(err, &issuedBefore) {
+			writeErrWith(w, http.StatusConflict, ErrorBody{KeyID: issuedBefore.ID}, err)
+			return
+		}
 		if err != nil {
 			writeKeyErr(w, err)
 			return

@@ -67,6 +67,37 @@ func (s *Service) Create(ctx context.Context, tenant, name string, ttl time.Dura
 	return s.create(ctx, tenant, name, ttl, by, "")
 }
 
+// CreateOnce is Create under an idempotency key: the key's id is derived from the tenant and
+// the idempotency key, so the store holds one key for them however often and on whichever
+// replica it is asked for. A repeat is an *IssuedError: only the hash of the secret is stored,
+// so the first answer cannot be given again.
+func (s *Service) CreateOnce(ctx context.Context, tenant, name string, ttl time.Duration, by, idempotencyKey string) (*model.APIKey, string, error) {
+	k, secret, err := s.build(tenant, name, ttl, by, "")
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256([]byte(tenant + "\x00" + idempotencyKey))
+	id := hex.EncodeToString(sum[:16])
+	_, random, _ := strings.Cut(strings.TrimPrefix(secret, Prefix), "_")
+	secret = Prefix + id + "_" + random
+	k.ID, k.Hash = "key_"+id, hashOf(secret)
+	err = s.Store.CreateAPIKey(ctx, k)
+	if errors.Is(err, store.ErrConflict) {
+		return nil, "", &IssuedError{ID: k.ID}
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return k, secret, nil
+}
+
+// IssuedError refuses a repeated CreateOnce and names the key the first one issued.
+type IssuedError struct{ ID string }
+
+func (e *IssuedError) Error() string {
+	return "this Idempotency-Key already issued key " + e.ID + ", whose secret was shown once and is not stored: if it was lost, rotate that key, or revoke it and retry with a new Idempotency-Key"
+}
+
 // NewTrusted builds a key on behalf of a CITrust (internal/ciauth) without storing it: the
 // same key as Create would issue, marked with the trust that issued it, so it is listed as
 // such and pruned once long expired. The exchange stores it in one write with the token's
@@ -262,14 +293,15 @@ func hashOf(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// idOf extracts the key id from a secret: sbk_<12 hex>_<44 hex>.
+// idOf extracts the key id from a secret: sbk_<12 hex>_<44 hex>, or 32 hex for
+// a key issued under an idempotency key (CreateOnce).
 func idOf(token string) (string, bool) {
 	rest, ok := strings.CutPrefix(token, Prefix)
 	if !ok {
 		return "", false
 	}
 	idPart, _, ok := strings.Cut(rest, "_")
-	if !ok || len(idPart) != 12 {
+	if !ok || len(idPart) != 12 && len(idPart) != 32 {
 		return "", false
 	}
 	return "key_" + idPart, true
