@@ -32,6 +32,12 @@ type Erasures interface {
 	// WantSandboxErasure records (or takes back, while the sandbox is not being deleted) that
 	// DeleteSandbox is to give up every conversation of the sandbox.
 	WantSandboxErasure(ctx context.Context, sandboxID string, want bool) error
+	// DeletedSandboxTenant is the tenant a sandbox that is gone belonged to, by what is kept of it.
+	// ErrNotFound: nothing is, or the sandbox exists.
+	DeletedSandboxTenant(ctx context.Context, sandboxID string) (string, error)
+	// EraseDeletedSandbox gives up every conversation of a sandbox that is gone, as DeleteSandbox does
+	// when that is wanted; again: nil. ErrNotFound as for DeletedSandboxTenant.
+	EraseDeletedSandbox(ctx context.Context, sandboxID string) ([]*model.Event, error)
 	// PendingErasures are the ones with something left to delete, oldest first.
 	PendingErasures(ctx context.Context, limit int) ([]Erasure, error)
 	// EraseStep deletes the next batch events of e; done: nothing of it is left.
@@ -124,14 +130,18 @@ func (p *Postgres) EraseChat(ctx context.Context, sandboxID, chat string, drop b
 // startErasureTx appends the event that says so and makes everything before it due.
 func startErasureTx(ctx context.Context, tx pgx.Tx, sandboxID, chat string) ([]*model.Event, error) {
 	e := erasedEvent(sandboxID, chat)
-	if err := tx.QueryRow(ctx, `SELECT tenant, slug FROM sandboxes WHERE id=$1`, sandboxID).Scan(&e.Tenant, &e.Slug); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	err := tx.QueryRow(ctx, `SELECT tenant, slug FROM sandboxes WHERE id=$1`, sandboxID).Scan(&e.Tenant, &e.Slug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		e.Tenant, e.Slug, err = deletedSandbox(ctx, tx, sandboxID)
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
 	said := []*model.Event{e}
 	if err := insertEventsTx(ctx, tx, e.Tenant, e.Slug, said); err != nil {
 		return nil, err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO erasures (sandbox_id, chat_id, through_id) VALUES ($1, $2, $3)
+	_, err = tx.Exec(ctx, `INSERT INTO erasures (sandbox_id, chat_id, through_id) VALUES ($1, $2, $3)
 		ON CONFLICT (sandbox_id, chat_id) DO UPDATE SET through_id=EXCLUDED.through_id`, sandboxID, chat, e.ID)
 	return said, err
 }
@@ -163,10 +173,7 @@ func (p *Postgres) DeleteSandbox(ctx context.Context, id string) error {
 			if _, err := tx.Exec(ctx, eraseLockSQL, id); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE runs SET task='', session='', erased_at=now() WHERE sandbox_id=$1 AND erased_at IS NULL`, id); err != nil {
-				return err
-			}
-			if _, err := startErasureTx(ctx, tx, id, EveryChat); err != nil {
+			if _, err := eraseSandboxTx(ctx, tx, id); err != nil {
 				return err
 			}
 		}
@@ -176,6 +183,55 @@ func (p *Postgres) DeleteSandbox(ctx context.Context, id string) error {
 		}
 		return err
 	})
+}
+
+func eraseSandboxTx(ctx context.Context, tx pgx.Tx, id string) ([]*model.Event, error) {
+	if _, err := tx.Exec(ctx, `UPDATE runs SET task='', session='', erased_at=now() WHERE sandbox_id=$1 AND erased_at IS NULL`, id); err != nil {
+		return nil, err
+	}
+	return startErasureTx(ctx, tx, id, EveryChat)
+}
+
+func (p *Postgres) DeletedSandboxTenant(ctx context.Context, sandboxID string) (string, error) {
+	tenant, _, err := deletedSandbox(ctx, p.pool, sandboxID)
+	return tenant, err
+}
+
+// deletedSandbox reads whose a sandbox was from its runs, else from its first status change: both are
+// always kept.
+func deletedSandbox(ctx context.Context, db interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, id string) (tenant, slug string, err error) {
+	err = db.QueryRow(ctx, `SELECT tenant, slug FROM (
+			(SELECT 1 AS n, tenant, slug FROM runs WHERE sandbox_id=$1 LIMIT 1)
+			UNION ALL
+			(SELECT 2, tenant, slug FROM events WHERE sandbox_id=$1 AND type='status' ORDER BY id LIMIT 1)
+		) kept WHERE NOT EXISTS (SELECT 1 FROM sandboxes WHERE id=$1) ORDER BY n LIMIT 1`, id).Scan(&tenant, &slug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return tenant, slug, err
+}
+
+func (p *Postgres) EraseDeletedSandbox(ctx context.Context, id string) (said []*model.Event, err error) {
+	err = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, eraseLockSQL, id); err != nil {
+			return err
+		}
+		if _, _, err := deletedSandbox(ctx, tx, id); err != nil {
+			return err
+		}
+		var erased bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erasures WHERE sandbox_id=$1 AND chat_id='*' AND through_id > 0)`, id).Scan(&erased); err != nil || erased {
+			return err
+		}
+		said, err = eraseSandboxTx(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return said, nil
 }
 
 func (p *Postgres) PendingErasures(ctx context.Context, limit int) ([]Erasure, error) {
@@ -220,7 +276,7 @@ func (p *Postgres) EraseStep(ctx context.Context, e Erasure, batch int) (done bo
 		if _, err := tx.Exec(ctx, `DELETE FROM run_partials p USING runs r WHERE p.sandbox_id=$1 AND r.id = p.run_id AND r.erased_at IS NOT NULL`, e.SandboxID); err != nil {
 			return err
 		}
-		if err := scrubIdempotentTx(ctx, tx, e.SandboxID); err != nil {
+		if err := scrubIdempotentTx(ctx, tx, e); err != nil {
 			return err
 		}
 		done = true
@@ -300,7 +356,22 @@ func erasedTx(ctx context.Context, tx pgx.Tx, run, chat string) (erased bool, er
 	return erased, err
 }
 
-func scrubIdempotentTx(ctx context.Context, tx pgx.Tx, sandboxID string) error {
+// withoutFiles is a keyed message's note (KeyedSaid) without the names of its attachments.
+func withoutFiles(note string) string {
+	var a map[string]any
+	if json.Unmarshal([]byte(note), &a) != nil {
+		return ""
+	}
+	delete(a, "files")
+	out, _ := json.Marshal(a)
+	return string(out)
+}
+
+func scrubIdempotentTx(ctx context.Context, tx pgx.Tx, e Erasure) error {
+	if err := scrubSaidTx(ctx, tx, e); err != nil {
+		return err
+	}
+	sandboxID := e.SandboxID
 	rows, err := tx.Query(ctx, `SELECT key, body FROM idempotency WHERE status BETWEEN 200 AND 299 AND strpos(key, '|POST /v1/sandboxes/' || $1 || '/') > 0`, sandboxID)
 	if err != nil {
 		return err
@@ -324,6 +395,34 @@ func scrubIdempotentTx(ctx context.Context, tx pgx.Tx, sandboxID string) error {
 		}
 		if erased {
 			if _, err := tx.Exec(ctx, `UPDATE idempotency SET body=$2 WHERE key=$1`, a.Key, withoutText(a.Body)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// scrubSaidTx does the same for the notes of keyed messages, those of unfinished requests included. A
+// note without a run (its message was not said) is of no chat that is known: it goes with the sandbox.
+func scrubSaidTx(ctx context.Context, tx pgx.Tx, e Erasure) error {
+	rows, err := tx.Query(ctx, `SELECT key, said FROM idempotency WHERE said <> '' AND strpos(key, '|POST /v1/sandboxes/' || $1 || '/') > 0 FOR UPDATE`, e.SandboxID)
+	if err != nil {
+		return err
+	}
+	type note struct{ Key, Said string }
+	notes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[note])
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		erased := e.Chat == EveryChat
+		if run := saidRun(n.Said); run != "" && !erased {
+			if erased, err = erasedTx(ctx, tx, run, ""); err != nil {
+				return err
+			}
+		}
+		if erased {
+			if _, err := tx.Exec(ctx, `UPDATE idempotency SET said=$2 WHERE key=$1`, n.Key, withoutFiles(n.Said)); err != nil {
 				return err
 			}
 		}
@@ -398,6 +497,8 @@ func (m *Memory) startErasureLocked(sandboxID, chat string) *model.Event {
 	e := erasedEvent(sandboxID, chat)
 	if sb := m.sandboxes[sandboxID]; sb != nil {
 		e.Tenant, e.Slug = sb.Tenant, sb.Slug
+	} else {
+		e.Tenant, e.Slug, _ = m.deletedSandboxLocked(sandboxID)
 	}
 	m.appendEventLocked(e)
 	k := Erasure{sandboxID, chat}
@@ -440,6 +541,43 @@ func (m *Memory) DeleteSandbox(_ context.Context, id string) error {
 	m.dropAgentLocked(id, func(model.AgentErasure) bool { return true })
 	m.chats = slices.DeleteFunc(m.chats, func(c model.Chat) bool { return c.SandboxID == id })
 	return nil
+}
+
+func (m *Memory) DeletedSandboxTenant(_ context.Context, sandboxID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tenant, _, err := m.deletedSandboxLocked(sandboxID)
+	return tenant, err
+}
+
+func (m *Memory) deletedSandboxLocked(id string) (tenant, slug string, err error) {
+	if m.sandboxes[id] != nil {
+		return "", "", ErrNotFound
+	}
+	for _, r := range m.runs {
+		if r.SandboxID == id {
+			return r.Tenant, r.Slug, nil
+		}
+	}
+	for _, e := range m.events {
+		if e.SandboxID == id && e.Type == model.EventStatus {
+			return e.Tenant, e.Slug, nil
+		}
+	}
+	return "", "", ErrNotFound
+}
+
+func (m *Memory) EraseDeletedSandbox(_ context.Context, id string) ([]*model.Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, _, err := m.deletedSandboxLocked(id); err != nil {
+		return nil, err
+	}
+	if m.erasures[Erasure{id, EveryChat}].through > 0 {
+		return nil, nil
+	}
+	m.eraseRunsLocked(id, EveryChat, time.Now())
+	return []*model.Event{m.startErasureLocked(id, EveryChat)}, nil
 }
 
 func (m *Memory) PendingErasures(_ context.Context, limit int) (out []Erasure, err error) {
@@ -489,6 +627,9 @@ func (m *Memory) EraseStep(_ context.Context, k Erasure, batch int) (bool, error
 	for key, v := range m.idem {
 		if strings.Contains(key, "|POST /v1/sandboxes/"+k.SandboxID+"/") {
 			v.Body = m.answerLocked(key, v.Body)
+			if r := m.runs[saidRun(v.keyedSaid)]; v.keyedSaid != "" && (k.Chat == EveryChat || r != nil && r.ErasedAt != nil) {
+				v.keyedSaid = withoutFiles(v.keyedSaid)
+			}
 		}
 	}
 	if job.done = true; k.Chat == EveryChat {

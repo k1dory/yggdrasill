@@ -117,6 +117,9 @@ type Config struct {
 	// EventRetention: events older than this are deleted by the reconciler (store.EventPruner says
 	// what is kept whatever its age). 0: never.
 	EventRetention time.Duration
+	// EraseDeleted: a sandbox takes its conversations with it, also one that expired, unless its
+	// deletion says otherwise. Sandboxes deleted before are not touched.
+	EraseDeleted bool
 	// NoPartialText: drafts (PutPartial) are not taken.
 	NoPartialText bool
 	// Files: limits of workspace files and attachments.
@@ -1957,14 +1960,15 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		}
 		switch {
 		case sb.Status == model.StatusDeleting:
-			// A delete the cluster refused earlier: try again.
+			// A delete the cluster refused earlier: try again. What becomes of the conversations
+			// was settled when it began.
 			if err := o.Delete(ctx, sb.ID); err != nil {
 				o.Log.Error("delete retry", "component", "orchestrator", "kind", "delete", "sandbox_id", sb.ID, "err", err)
 			}
 			continue
 		case sb.ExpiresAt != nil && now.After(*sb.ExpiresAt):
 			o.Log.Info("sandbox expired, deleting", "id", sb.ID, "slug", sb.Slug, "expired_at", sb.ExpiresAt)
-			if err := o.Delete(ctx, sb.ID); err != nil {
+			if err := o.deleteSandbox(ctx, sb.ID, o.Cfg.EraseDeleted); err != nil {
 				o.Log.Error("expire delete", "component", "orchestrator", "kind", "delete", "sandbox_id", sb.ID, "err", err)
 			}
 			continue

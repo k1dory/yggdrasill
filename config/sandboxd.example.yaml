@@ -136,10 +136,18 @@ sandbox:
   default_idle_timeout: 1h
   ready_timeout: 3m
   idle_check_every: 1m
-  # Delete events older than this (at least 24h, e.g. 2160h). 0s = never. Kept anyway: the
+  # Delete events older than this (at least 24h, e.g. 2160h). 0s = keep them for ever, those of
+  # deleted sandboxes too (see deleted_conversations). Kept anyway: the
   # conversations of existing sandboxes, unfinished runs, sandbox status changes. Egress counts
   # in /v1/usage come from events: for days past the retention they are gone.
   event_retention: 0s
+  # What was said in a sandbox (messages, tasks, output) when it is deleted or expires:
+  #   keep    it stays, also with event_retention: the tasks of runs are not events
+  #   delete  it is erased; what the runs cost, their times and statuses stay. Only an
+  #           administrator may still keep it (DELETE ...?conversation=keep).
+  # It holds for deletions from then on. Sandboxes deleted before are NOT erased by it:
+  # DELETE /v1/sandboxes/{id}?conversation=delete does that, one by one, after the deletion too.
+  deleted_conversations: keep
   # Keep the text an agent is writing for clients that show it (messages/stream?partial=true): up to
   # 4 database writes a second per run while an ACP agent writes. false: runners stop sending it
   # and the parameter shows nothing; finished messages are not affected.

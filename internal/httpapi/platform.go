@@ -764,22 +764,57 @@ func (p *Platform) update(w http.ResponseWriter, r *http.Request) {
 // cluster refused and the record stays in status `deleting` for a retry (ours or yours).
 // ?conversation=delete: what was said goes too; 202 when the server is still deleting it.
 func (p *Platform) delete(w http.ResponseWriter, r *http.Request) {
+	id, conversation := r.PathValue("id"), r.URL.Query().Get("conversation")
+	if conversation == "delete" {
+		if _, err := p.Orch.Get(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+			p.eraseDeleted(w, r)
+			return
+		}
+	}
 	if _, ok := p.sandbox(w, r); !ok {
 		return
 	}
-	switch v := r.URL.Query().Get("conversation"); v {
-	case "", "keep":
-		if err := p.Orch.Delete(r.Context(), r.PathValue("id")); err != nil {
-			writeOrchErr(w, err)
+	erase := p.Orch.Cfg.EraseDeleted
+	switch conversation {
+	case "":
+	case "keep":
+		if erase && !principalOf(r).admin() {
+			writeErrWith(w, http.StatusForbidden, ErrorBody{Code: CodeNotKept}, errors.New("conversations of deleted sandboxes are not kept here (sandbox.deleted_conversations): only an administrator may keep one"))
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		erase = false
 	case "delete":
-		done, err := p.Orch.DeleteAndErase(r.Context(), r.PathValue("id"))
-		writeErased(w, done, err)
+		erase = true
 	default:
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("conversation: %q is not keep or delete", v))
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("conversation: %q is not keep or delete", conversation))
+		return
 	}
+	if erase {
+		done, err := p.Orch.DeleteAndErase(r.Context(), id)
+		writeErased(w, done, err)
+		return
+	}
+	if err := p.Orch.Delete(r.Context(), id); err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// eraseDeleted deletes what was said in a sandbox that is gone. Another tenant's is not found: that
+// there was one is not told.
+func (p *Platform) eraseDeleted(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	tenant, err := p.Orch.Store.DeletedSandboxTenant(r.Context(), id)
+	if pr := principalOf(r); err == nil && !pr.admin() && tenant != pr.Tenant {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	done, err := p.Orch.EraseDeleted(r.Context(), id)
+	writeErased(w, done, err)
 }
 
 func (p *Platform) sleep(w http.ResponseWriter, r *http.Request) {
@@ -1321,6 +1356,9 @@ const (
 	CodeVersionMismatch   = "version_mismatch"     // 412: the file is not of the version the request names
 	CodeNotEmpty          = "directory_not_empty"  // 409: deleting a directory needs recursive
 	CodeTargetExists      = "target_exists"        // 409: a rename never replaces
+
+	// 403: conversations of deleted sandboxes are not kept here (sandbox.deleted_conversations)
+	CodeNotKept = "conversation_not_kept"
 	// Those of /git are the runner's: gitConflicts (409) and model.GitNoRepository (404).
 )
 
