@@ -386,6 +386,11 @@ type Run struct {
 	ErasedAt *time.Time `json:"erased_at,omitempty"`
 	// RequestedModel is the model the run was asked to start on; "": the profile's.
 	RequestedModel string `json:"requested_model,omitempty"`
+	// Settings are what its messages add to the profile; nil: nothing. ListRuns' callers leave them out.
+	Settings *TurnSettings `json:"settings,omitempty"`
+	// ChatFiles, set for the runner only: the conversation's attachments (uploads/…), which the agent
+	// reads without asking.
+	ChatFiles []string `json:"chat_files,omitempty"`
 	// AgentVersion is the agent image that executed the run (set when the run is claimed), and
 	// the catalogue revisions the sandbox was running under at that moment. They never change
 	// afterwards: a definition updated mid-run does not touch the run.

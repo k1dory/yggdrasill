@@ -25,6 +25,8 @@ const (
 type To struct {
 	Chat  string // a chat of the sandbox; "" or MainChat: the main one
 	Model string // one of Models; "": the profile's own
+	// Settings narrow the profile for the message; nil: the profile as it is.
+	Settings *model.TurnSettings
 	// Files are the attachments written for the message: a repeated keyed request answers with them.
 	Files []string
 }

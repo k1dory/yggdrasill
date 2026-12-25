@@ -75,10 +75,14 @@ func (o *Orchestrator) CheckModel(ctx context.Context, sb *model.Sandbox, name s
 	return err
 }
 
-// takes says whether run r, queued or running, can carry a message for the model: an ACP
+// takes says whether run r, queued or running, can carry a message for the model with the settings: a
+// run has one set of settings. As for the model, an ACP
 // conversation changes it between two turns, when its runner says it can; any other harness has one
 // model for the run's whole life.
-func (o *Orchestrator) takes(sb *model.Sandbox, r *model.Run, requested string) bool {
+func (o *Orchestrator) takes(sb *model.Sandbox, r *model.Run, requested string, settings *model.TurnSettings) bool {
+	if !r.Settings.Same(settings) {
+		return false
+	}
 	if r.Status == model.RunRunning && r.SwitchesModel && o.harnessInput(sb) == harness.InputACP {
 		return true
 	}
@@ -110,6 +114,12 @@ func (o *Orchestrator) cannotRunOn(ctx context.Context, q *model.Run, switches b
 // refuseModel ends the queued run q, which cannot start on the model it asks for: the conversation
 // says why instead of an answer by another model.
 func (o *Orchestrator) refuseModel(ctx context.Context, q *model.Run, why string) error {
+	return o.refuseRun(ctx, q, func(r *model.Run, ids []int64) harness.ACPLine { return harness.ModelLine(r.RequestedModel, why, ids) })
+}
+
+// refuseRun ends the queued run q as failed; line tells the conversation why, given the events of
+// the messages it carries.
+func (o *Orchestrator) refuseRun(ctx context.Context, q *model.Run, line func(r *model.Run, ids []int64) harness.ACPLine) error {
 	queued, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: q.SandboxID, RunID: q.ID, Types: []string{model.EventRunQueued}, Limit: 1})
 	if err != nil {
 		return err
@@ -121,8 +131,7 @@ func (o *Orchestrator) refuseModel(ctx context.Context, q *model.Run, why string
 			for _, e := range append(queued, input...) {
 				ids = append(ids, e.ID)
 			}
-			line := harness.ModelLine(r.RequestedModel, why, ids)
-			evs = []*model.Event{{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunOutput, Data: line.String()},
+			evs = []*model.Event{{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunOutput, Data: line(r, ids).String()},
 				{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(model.RunFailed)}}
 			return nil, evs
 		}})

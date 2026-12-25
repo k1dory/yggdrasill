@@ -373,7 +373,9 @@ func TestConversationsOfADeletedSandboxAreErasedLater(t *testing.T) {
 			eraseSandbox(t, s, id)
 			mustDo(t, s.AppendEvent(ctx, &model.Event{SandboxID: id, Tenant: "acme", Slug: "dev", Type: model.EventStatus, Data: "running", At: time.Now()}))
 		}
-		mustDo(t, s.CreateRun(ctx, eraseRun(sb, "run_er7", "", model.RunDone)))
+		run := eraseRun(sb, "run_er7", "", model.RunDone)
+		run.Settings = &model.TurnSettings{Instructions: secret, Permissions: &model.TurnPermissions{DenyTools: []string{secret}}}
+		mustDo(t, s.CreateRun(ctx, run))
 		eraseEvents(t, s, sb, "run_er7", model.EventRunOutput, 3)
 		for _, id := range []string{sb, "sb-er7-never"} {
 			if _, err := s.EraseDeletedSandbox(ctx, id); !errors.Is(err, ErrNotFound) {
@@ -420,7 +422,7 @@ func TestConversationsOfADeletedSandboxAreErasedLater(t *testing.T) {
 		if left := traces(t, s, sb); len(left) != 0 {
 			t.Fatalf("left %v", left)
 		}
-		if r, err := s.GetRun(ctx, "run_er7"); err != nil || r.Usage.InputTokens != 7 || r.Usage.CostUSD != 0.5 || r.Status != model.RunDone {
+		if r, err := s.GetRun(ctx, "run_er7"); err != nil || r.Usage.InputTokens != 7 || r.Usage.CostUSD != 0.5 || r.Status != model.RunDone || r.Settings != nil {
 			t.Fatalf("run %+v %v", r, err)
 		}
 		for key, seed := range notes {

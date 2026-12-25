@@ -628,7 +628,7 @@ func (p *Postgres) TouchSandbox(ctx context.Context, id string, at time.Time) er
 const runCols = `id, sandbox_id, tenant, slug, task, status, exit_code, created_at, started_at, finished_at,
 	model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns,
 	agent_version, resume_of, session, agent_ref, agent_revision, environment_ref, environment_revision, mode,
-	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model, chat_id, erased_at`
+	attempt, claimed_by, claim_acked, input_offered, input_taken, requested_model, switches_model, usage_by_model, chat_id, erased_at, settings`
 
 func scanRun(row pgx.Row) (*model.Run, error) {
 	var r model.Run
@@ -636,7 +636,7 @@ func scanRun(row pgx.Row) (*model.Run, error) {
 	err := row.Scan(&r.ID, &r.SandboxID, &r.Tenant, &r.Slug, &r.Task, &r.Status, &r.ExitCode, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&u.Model, &u.InputTokens, &u.OutputTokens, &u.CacheRead, &u.CacheWrite, &u.CostUSD, &u.Turns,
 		&r.AgentVersion, &r.ResumeOf, &r.Session, &r.AgentRef, &r.AgentRevision, &r.EnvironmentRef, &r.EnvironmentRevision, &r.Mode,
-		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel, &r.ChatID, &r.ErasedAt)
+		&r.Attempt, &r.ClaimedBy, &r.ClaimAcked, &r.InputOffered, &r.InputTaken, &r.RequestedModel, &r.SwitchesModel, &r.UsageByModel, &r.ChatID, &r.ErasedAt, &r.Settings)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -652,11 +652,11 @@ func (p *Postgres) CreateRun(ctx context.Context, r *model.Run) error {
 
 func createRunIn(ctx context.Context, db pgExec, r *model.Run) error {
 	u := r.Usage
-	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)`,
+	_, err := db.Exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)`,
 		r.ID, r.SandboxID, r.Tenant, r.Slug, r.Task, r.Status, r.ExitCode, r.CreatedAt, r.StartedAt, r.FinishedAt,
 		u.Model, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.CostUSD, u.Turns,
 		r.AgentVersion, r.ResumeOf, r.Session, r.AgentRef, r.AgentRevision, r.EnvironmentRef, r.EnvironmentRevision, r.Mode,
-		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel, r.ChatID, r.ErasedAt)
+		r.Attempt, r.ClaimedBy, r.ClaimAcked, raised(r.InputOffered, 0), r.InputTaken, r.RequestedModel, r.SwitchesModel, r.UsageByModel, r.ChatID, r.ErasedAt, r.Settings)
 	if uniqueViolation(err) {
 		return fmt.Errorf("%w: run %s exists", ErrConflict, r.ID)
 	}
@@ -770,9 +770,9 @@ func (p *Postgres) ClaimRun(ctx context.Context, runID string, startedAt time.Ti
 	r, err := scanRun(p.pool.QueryRow(ctx, `UPDATE runs SET status=$3, started_at=$4,
 		session = CASE WHEN session = '' THEN $5 ELSE session END,
 		agent_version=$6, agent_ref=$7, agent_revision=$8, environment_ref=$9, environment_revision=$10,
-		attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$12
+		attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$12, takes_settings=$13
 		WHERE id=$1 AND status=$2 RETURNING `+runCols, runID, model.RunQueued, model.RunRunning, startedAt, session,
-		stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, stamp.SwitchesModel))
+		stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, stamp.SwitchesModel, stamp.TakesSettings))
 	if errors.Is(err, ErrNotFound) {
 		if _, gerr := p.GetRun(ctx, runID); gerr != nil {
 			return nil, gerr
@@ -2410,9 +2410,9 @@ func (p *Postgres) ClaimRunFor(ctx context.Context, sandboxID, runID string, sta
 		r, err := scanRun(tx.QueryRow(ctx, `UPDATE runs SET status=$3, started_at=$4,
 			session = CASE WHEN session = '' THEN $5 ELSE session END,
 			agent_version=$6, agent_ref=$7, agent_revision=$8, environment_ref=$9, environment_revision=$10,
-			attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$13
+			attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$13, takes_settings=$14
 			WHERE id=$1 AND sandbox_id=$12 AND status=$2 RETURNING `+runCols, runID, model.RunQueued, model.RunRunning, startedAt, session,
-			stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, sandboxID, stamp.SwitchesModel))
+			stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, sandboxID, stamp.SwitchesModel, stamp.TakesSettings))
 		if errors.Is(err, ErrNotFound) {
 			return errNoRunMatch
 		}

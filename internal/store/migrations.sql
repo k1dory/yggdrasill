@@ -589,6 +589,33 @@ BEGIN
 END
 $$;
 
+-- step 22: instructions and permissions of one message
+-- settings: what the run's messages add to its profile (model.TurnSettings). takes_settings: the
+-- runner it was handed to follows them. A replica of an older release sets neither, and must not
+-- hand such a run out as if it had none.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS settings jsonb;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS takes_settings boolean NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION runs_settings_followed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'run % has settings this release does not know', NEW.id;
+END
+$$;
+DROP TRIGGER IF EXISTS runs_settings_followed ON runs;
+CREATE TRIGGER runs_settings_followed BEFORE UPDATE OF status ON runs FOR EACH ROW
+    WHEN (OLD.status = 'queued' AND NEW.status = 'running' AND NEW.settings IS NOT NULL AND NOT NEW.takes_settings)
+    EXECUTE FUNCTION runs_settings_followed();
+
+CREATE OR REPLACE FUNCTION runs_settings_erased() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.settings := NULL;
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS runs_settings_erased ON runs;
+CREATE TRIGGER runs_settings_erased BEFORE INSERT OR UPDATE ON runs FOR EACH ROW
+    WHEN (NEW.erased_at IS NOT NULL AND NEW.settings IS NOT NULL) EXECUTE FUNCTION runs_settings_erased();
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

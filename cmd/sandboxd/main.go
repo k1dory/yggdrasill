@@ -369,6 +369,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 		ReadyTimeout: cfg.Sandbox.ReadyTimeout, IdleCheckEvery: cfg.Sandbox.IdleCheckEvery,
 		DefaultQuota: cfg.Quotas.Default, Quotas: cfg.Quotas.Tenants,
 		DefaultAgentVersion: cfg.Agent.Default, Versions: cfg.Agent.Versions, EnvVersion: envVersion,
+		DefaultHarnessCommand: cfg.Kube.HarnessCommand, DefaultHarnessPermissions: cfg.Kube.HarnessPermissions,
 		DefaultHarnessInput: cfg.Kube.HarnessInput, EventRetention: cfg.Sandbox.EventRetention, EraseDeleted: cfg.Sandbox.DeletedConversations == "delete",
 		NoPartialText: cfg.Sandbox.PartialText != nil && !*cfg.Sandbox.PartialText,
 		Files:         cfg.Files,
@@ -457,7 +458,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 			return err
 		}
 	}
-	az := &authz.Handler{Policies: services.Guard, Secrets: secretProvider, Checker: reg, Toucher: orchestrator.EgressActivity{Orchestrator: orch}, Recorder: orch,
+	az := &authz.Handler{Policies: services.Guard, Secrets: secretProvider, Checker: reg, Toucher: orchestrator.EgressActivity{Orchestrator: orch}, Recorder: orch, Runs: orch,
 		Trace: cfg.Accounting.EgressTrace, Quiet: map[string]bool{cfg.Gateway.APIHost: true}, Audit: log.With("log", "egress")}
 
 	var ing *ingress.Handler

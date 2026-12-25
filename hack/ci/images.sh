@@ -156,7 +156,8 @@ acp_in_image "$agent" TestACPCodexExampleCreatesSession TestACPOpenCodeExampleCr
   TestACPOpenCodeExampleRunsNoPluginOfTheRepository \
   TestACPClaudeExampleTakesTheSystemPromptAndMode TestACPClaudeExampleAnswersThroughTheGateway \
   TestACPCodexChatGPTExampleAnswersThroughTheGateway \
-  TestEraseSessionOfClaude TestEraseSessionOfCodex TestEraseSessionOfOpenCode
+  TestEraseSessionOfClaude TestEraseSessionOfCodex TestEraseSessionOfOpenCode \
+  TestTurnSettingsOfClaude TestTurnSettingsOfCodex
 
 echo "== agent-hermes image: Hermes pinned and labelled, a sandbox agent image, its ACP session offline"
 label=$(docker inspect -f '{{ index .Config.Labels "io.agent-sandbox.harness.hermes.version" }}' "$hermes")

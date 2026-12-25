@@ -26,6 +26,8 @@ type AgentFiles interface {
 	// KeepFile takes a file back that is about to be written anew; was: it was to be erased.
 	KeepFile(ctx context.Context, sandboxID, path string) (was bool, err error)
 	EraseFile(ctx context.Context, sandboxID, path string) error
+	// ChatUploads are the attachments in uploads/ the messages of a chat name.
+	ChatUploads(ctx context.Context, sandboxID, chat string) ([]string, error)
 }
 
 const eraseFileSQL = `INSERT INTO agent_erasures (sandbox_id, kind, name)
@@ -33,22 +35,33 @@ const eraseFileSQL = `INSERT INTO agent_erasures (sandbox_id, kind, name)
 
 // eraseUploadsTx records the attachments of the chat's messages, before they are deleted.
 func eraseUploadsTx(ctx context.Context, tx pgx.Tx, sandboxID, chat string) error {
-	rows, err := tx.Query(ctx, `SELECT task FROM runs WHERE sandbox_id=$1 AND chat_id=$2 AND erased_at IS NULL AND strpos(task, '/workspace/uploads/') > 0
-		UNION ALL
-		SELECT data FROM events WHERE sandbox_id=$1 AND chat_id=$2 AND run_id <> '' AND type='input' AND strpos(data, '/workspace/uploads/') > 0`, sandboxID, chat)
+	files, err := chatUploads(ctx, tx, sandboxID, chat)
 	if err != nil {
 		return err
 	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for _, f := range uploadsOf(texts) {
+	for _, f := range files {
 		if _, err := tx.Exec(ctx, eraseFileSQL, sandboxID, f); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (p *Postgres) ChatUploads(ctx context.Context, sandboxID, chat string) (files []string, err error) {
+	return chatUploads(ctx, p.pool, sandboxID, chat)
+}
+
+func chatUploads(ctx context.Context, db interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, sandboxID, chat string) ([]string, error) {
+	rows, err := db.Query(ctx, `SELECT task FROM runs WHERE sandbox_id=$1 AND chat_id=$2 AND erased_at IS NULL AND strpos(task, '/workspace/uploads/') > 0
+		UNION ALL
+		SELECT data FROM events WHERE sandbox_id=$1 AND chat_id=$2 AND run_id <> '' AND type='input' AND strpos(data, '/workspace/uploads/') > 0`, sandboxID, chat)
+	if err != nil {
+		return nil, err
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return uploadsOf(texts), err
 }
 
 func uploadsOf(texts []string) (files []string) {
@@ -122,6 +135,18 @@ func (m *Memory) dropAgentLocked(sandboxID string, drop func(model.AgentErasure)
 }
 
 func (m *Memory) eraseUploadsLocked(sandboxID, chat string) {
+	for _, f := range m.chatUploadsLocked(sandboxID, chat) {
+		m.eraseAgentLocked(sandboxID, model.EraseFile, f)
+	}
+}
+
+func (m *Memory) ChatUploads(_ context.Context, sandboxID, chat string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.chatUploadsLocked(sandboxID, chat), nil
+}
+
+func (m *Memory) chatUploadsLocked(sandboxID, chat string) []string {
 	var texts []string
 	for _, r := range m.runsOf(sandboxID) {
 		if r.ChatID == chat && r.ErasedAt == nil {
@@ -133,9 +158,7 @@ func (m *Memory) eraseUploadsLocked(sandboxID, chat string) {
 			texts = append(texts, e.Data)
 		}
 	}
-	for _, f := range uploadsOf(texts) {
-		m.eraseAgentLocked(sandboxID, model.EraseFile, f)
-	}
+	return uploadsOf(texts)
 }
 
 func (m *Memory) AgentErasures(_ context.Context, sandboxID string, limit int) (out []model.AgentErasure, err error) {
