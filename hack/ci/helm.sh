@@ -47,6 +47,12 @@ for want in 'kind: ValidatingAdmissionPolicyBinding' 'validationActions: ["Deny"
   has "$want" "$dk" "docker on"
 done
 ! render --set agent.docker.enabled=true --set network.type=vlan >/dev/null 2>&1 || ci_die "helm: agent.docker outside the cluster network must fail"
+# The API's port opens after the migrations: without a startup probe liveness would end a long one.
+startup() { render --set gateway.mode=node "$@" | awk '/startupProbe:/{p=1} /readinessProbe:/{p=0} p'; }
+has "path: /healthz" "$(startup)" "startup probe"
+has "failureThreshold: 120" "$(startup)" "startup probe, 600 s at 5 s"
+has "failureThreshold: 120" "$(startup --set gateway.startupSeconds=null)" "startup probe with the values of an older release"
+has "failureThreshold: 361" "$(startup --set gateway.startupSeconds=1801)" "gateway.startupSeconds"
 ! render --set metrics.port=8080 >/dev/null 2>&1 || ci_die "helm: metrics.port on the API port must fail"
 git diff --exit-code deploy/k8s || ci_die "helm: the rendered manifests under deploy/k8s are out of date: run make manifests and commit the result"
 ci_ok helm

@@ -389,6 +389,12 @@ spec:
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
           ports:
             - { name: metrics, containerPort: 9090 }
+          startupProbe:
+            # the ports open once the database is migrated: until then, and while another replica
+            # migrates it, liveness does not count
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 120
           readinessProbe:
             # the store answers: a replica that lost the database stops taking traffic
             httpGet: { path: /readyz, port: 8080 }

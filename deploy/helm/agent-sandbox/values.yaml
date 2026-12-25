@@ -26,6 +26,7 @@ gateway:
   upstreamCAConfigMap: ""
   accessLog: stdout
   apiPort: 8080                  # API clients reach this on the gateway node's address
+  startupSeconds: 600            # how long sandboxd may take to start, database migrations included, before it is restarted
 
 image:
   repository: registry.example.com/agent-sandbox/sandboxd
