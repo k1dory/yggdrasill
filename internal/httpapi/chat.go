@@ -159,7 +159,11 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 		writeOrchErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, MessageResponse{Run: run, Delivery: delivery, Files: uploaded})
+	if err := p.settleUploads(r, sb, written); err != nil {
+		writeOrchErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, MessageResponse{Run: run, Delivery: delivery, Files: written.paths})
 }
 
 func (p *Platform) listModels(w http.ResponseWriter, r *http.Request) {

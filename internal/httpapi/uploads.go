@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -115,7 +117,30 @@ func (p *Platform) writeUploads(r *http.Request, sb *model.Sandbox, files []*mul
 			up.made[res.Request] = *res.Version
 		}
 	}
-	return up, p.Orch.NoteKeyedFiles(r.Context(), up.paths)
+	if err = p.Orch.NoteKeyedFiles(r.Context(), up.paths); errors.Is(err, store.ErrAlreadySaid) {
+		err = nil // a later attempt was faster: settleUploads
+	}
+	return up, err
+}
+
+// settleUploads, once the message is said, makes up what it names. Of two attempts under one
+// Idempotency-Key that wrote their files at the same time (a slow one, and the retry that took the key
+// over) one said the message: the other's files are deleted again, and its answer names the first one's.
+func (p *Platform) settleUploads(r *http.Request, sb *model.Sandbox, up *uploads) error {
+	if len(up.paths) == 0 {
+		return nil
+	}
+	named, _, err := p.Orch.KeyedFiles(r.Context(), sb.ID)
+	if err != nil || len(named) == 0 || slices.Equal(named, up.paths) {
+		return err
+	}
+	extra := &uploads{made: maps.Clone(up.made)}
+	for _, file := range named {
+		delete(extra.made, file)
+	}
+	p.removeUploads(r, sb, extra)
+	up.paths = named
+	return nil
 }
 
 // numbered is the path of the n-th attachment with this name: a.txt, a-2.txt, a-3.txt.
