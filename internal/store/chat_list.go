@@ -90,18 +90,20 @@ func chatListQuery(f ChatFilter) (string, []any) {
 		conds = append(conds, fmt.Sprintf("(a.last_activity, a.sandbox_id, a.chat_id) < ($%d, $%d, $%d)", len(args)-2, len(args)-1, len(args)))
 	}
 	conds = append(conds, "s.status <> 'deleting'")
-	return `SELECT a.sandbox_id, a.chat_id, COALESCE(c.title, ''), a.last_activity, s.status,
+	// The page first, along the index; what belongs to its chats is looked up after that.
+	return `SELECT a.sandbox_id, a.chat_id, COALESCE(c.title, ''), a.last_activity, a.status,
 			COALESCE(l.id, ''), COALESCE(l.status, ''),
 			COALESCE((SELECT id FROM runs WHERE sandbox_id = a.sandbox_id AND chat_id = a.chat_id AND status = 'running' LIMIT 1), ''),
 			EXISTS (SELECT 1 FROM runs WHERE sandbox_id = a.sandbox_id AND chat_id = a.chat_id AND status = 'queued'),
 			(SELECT count(*) FROM messages m JOIN runs r ON r.id = m.run_id
 				WHERE m.sandbox_id = a.sandbox_id AND m.chat_id = a.chat_id AND m.state IN ('waiting', 'recalled') AND r.status IN ('queued', 'running'))
-		FROM chat_activity a
-		JOIN sandboxes s ON s.id = a.sandbox_id
-		LEFT JOIN chats c ON c.id = a.chat_id
-		LEFT JOIN runs l ON l.id = a.last_run AND l.erased_at IS NULL
-		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY a.last_activity DESC, a.sandbox_id DESC, a.chat_id DESC` + limitClause(f.Limit, 100), args
+		FROM (SELECT a.sandbox_id, a.chat_id, a.last_activity, a.last_run, s.status
+			FROM chat_activity a JOIN sandboxes s ON s.id = a.sandbox_id
+			WHERE ` + strings.Join(conds, " AND ") + `
+			ORDER BY a.last_activity DESC, a.sandbox_id DESC, a.chat_id DESC` + limitClause(f.Limit, 100) + `) a
+		LEFT JOIN LATERAL (SELECT title FROM chats WHERE id = a.chat_id LIMIT 1) c ON true
+		LEFT JOIN LATERAL (SELECT id, status FROM runs WHERE id = a.last_run AND erased_at IS NULL LIMIT 1) l ON true
+		ORDER BY a.last_activity DESC, a.sandbox_id DESC, a.chat_id DESC`, args
 }
 
 // pendingRequests fills in what the agents of the runs in progress wait for. Only the ids are read:
