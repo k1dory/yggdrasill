@@ -31,7 +31,7 @@ type PodInfo struct {
 	Namespace string
 	SandboxID string
 	Slug      string
-	Tenant    string
+	Tenant    string // the sandbox's tenant, or TenantLabel of it
 }
 
 // Resolver turns a bootstrap token into pod info. Kubernetes: TokenReview + pod labels.
@@ -117,8 +117,9 @@ func (r *Registrar) Bootstrap(ctx context.Context, token string, req BootstrapRe
 		return nil, fmt.Errorf("pod slug %q does not match sandbox slug %q", pod.Slug, sb.Slug)
 	}
 	// The tenant goes into the certificate and decides whose policies and secrets apply: it
-	// must be the sandbox's, not whatever the pod's label says.
-	if sb.Tenant != pod.Tenant {
+	// must be the sandbox's, not whatever the pod's label says. That is only compared, and may be
+	// a hash.
+	if pod.Tenant != sb.Tenant && pod.Tenant != TenantLabel(sb.Tenant) {
 		return nil, fmt.Errorf("pod tenant %q does not match sandbox tenant %q", pod.Tenant, sb.Tenant)
 	}
 	csr, err := ca.ParseCSR([]byte(req.CSR))
@@ -147,7 +148,7 @@ func (r *Registrar) Bootstrap(ctx context.Context, token string, req BootstrapRe
 	var cert *x509.Certificate
 	bound, err := r.Store.BindInstance(ctx, store.InstanceBinding{SandboxID: pod.SandboxID, PodName: pod.Name, Serial: serial.Text(16)},
 		func(n int, existing *model.Instance) (*model.Instance, error) {
-			id := identity.Identity{Slug: pod.Slug, Instance: n, SandboxID: pod.SandboxID, Tenant: pod.Tenant, AdminGrant: sb.AdminGrant}
+			id := identity.Identity{Slug: pod.Slug, Instance: n, SandboxID: pod.SandboxID, Tenant: sb.Tenant, AdminGrant: sb.AdminGrant}
 			sr := ca.SignRequest{CSR: csr, CN: pod.Slug, URIs: id.URIs(), TTL: r.TTL, NotAfter: cap, Serial: serial}
 			if existing != nil {
 				sr.NotBefore, sr.NotAfter = existing.IssuedAt, existing.NotAfter
@@ -160,7 +161,7 @@ func (r *Registrar) Bootstrap(ctx context.Context, token string, req BootstrapRe
 				return existing, nil
 			}
 			return &model.Instance{
-				SandboxID: pod.SandboxID, Slug: pod.Slug, Tenant: pod.Tenant, PodName: pod.Name,
+				SandboxID: pod.SandboxID, Slug: pod.Slug, Tenant: sb.Tenant, PodName: pod.Name,
 				Serial: serial.Text(16), IssuedAt: cert.NotBefore, NotAfter: cert.NotAfter,
 			}, nil
 		})
@@ -179,9 +180,9 @@ func (r *Registrar) Bootstrap(ctx context.Context, token string, req BootstrapRe
 	for _, old := range bound.Retired {
 		r.log().Warn("bootstrap with a new key from the same pod: earlier identity retired", "pod", pod.Name, "sandbox", pod.SandboxID, "retired", old, "instance", in.N)
 	}
-	r.log().Info("identity issued", "slug", pod.Slug, "instance", in.N, "sandbox", pod.SandboxID, "tenant", pod.Tenant, "pod", pod.Name, "serial", in.Serial, "repeated", bound.Reused)
+	r.log().Info("identity issued", "slug", pod.Slug, "instance", in.N, "sandbox", pod.SandboxID, "tenant", sb.Tenant, "pod", pod.Name, "serial", in.Serial, "repeated", bound.Reused)
 	return &BootstrapResponse{
-		Instance: in.N, Slug: pod.Slug, SandboxID: pod.SandboxID, Tenant: pod.Tenant,
+		Instance: in.N, Slug: pod.Slug, SandboxID: pod.SandboxID, Tenant: sb.Tenant,
 		Cert: string(certPEM), CA: string(r.CA.PEM()), GatewayCA: string(r.gatewayCA()), NotAfter: cert.NotAfter,
 	}, nil
 }

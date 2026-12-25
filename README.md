@@ -450,7 +450,10 @@ oidc:
 ```
 
 A JWT from the issuer is verified against its JWKS (signature, issuer, audience, expiry) and mapped
-to a tenant or the admin role; `GET /v1/whoami` shows the result. The token's expiry bounds the API
+to a tenant or the admin role; `GET /v1/whoami` shows the result. A tenant is at most 255 bytes of
+printable characters without `/`, and not `.`, `..` or `-`: a `sub` such as `auth0|abc` or a hash in
+hex is one, a token with any other is refused with 403 and the reason. Where a tenant cannot be a
+Kubernetes label, `agent-sandbox.io/tenant` holds `h-` and its SHA-256 instead. The token's expiry bounds the API
 session and, with `ttl_from_token`, the sandboxes it creates: their `expires_at` is capped at the
 token's expiry and the agent certificates issued inside them cannot outlive the sandbox. Static
 `api_token` (the admin) and `api_tokens[]` keep working next to keys and OIDC.

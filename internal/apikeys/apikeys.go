@@ -125,6 +125,9 @@ func (s *Service) build(tenant, name string, ttl time.Duration, by, trust string
 	if tenant == "" {
 		return nil, "", fmt.Errorf("%w: a key belongs to a tenant", ErrInvalid)
 	}
+	if err := model.CheckTenant(tenant); err != nil {
+		return nil, "", fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
 	if !nameRe.MatchString(name) {
 		return nil, "", fmt.Errorf("%w: name must be 1-64 characters: letters, digits, space, '.', '_' or '-'", ErrInvalid)
 	}

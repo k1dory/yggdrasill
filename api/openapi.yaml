@@ -3462,9 +3462,9 @@ components:
       required: [name, slug, owner]
       properties:
         name: { type: string, description: "Project name, DNS label; part of the preview host" }
-        slug: { type: string, description: "Agent definition (harness config, skills, policy file)" }
-        owner: { type: string, description: "User login" }
-        tenant: { type: string, description: "Billing/secret scope; defaults to owner" }
+        slug: { type: string, description: "Agent definition (harness config, skills, policy file); does not end with `-`" }
+        owner: { type: string, maxLength: 1024, description: "User login; at most 1024 bytes" }
+        tenant: { type: string, maxLength: 255, description: "Billing/secret scope; defaults to owner. At most 255 bytes, printable characters, no `/`; not `.`, `..` or `-`" }
         repo: { type: string, description: "Repository URL the agent works on" }
         idle_timeout: { type: integer, description: "Seconds without user activity before sleep; 0 = never", default: 3600 }
         wake_on_preview: { type: boolean, default: true }

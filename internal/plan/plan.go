@@ -172,6 +172,11 @@ func (d Deps) PlanItems(ctx context.Context, docs []*res.Document, scope Scope) 
 		if doc.Tenant != nil && !scope.Admin && *doc.Tenant != scope.Tenant {
 			c.Errors = append(c.Errors, fmt.Sprintf("token is scoped to tenant %q, document names %q", scope.Tenant, *doc.Tenant))
 		}
+		if e.tenant != "" {
+			if err := model.CheckTenant(e.tenant); err != nil {
+				c.Errors = append(c.Errors, err.Error())
+			}
+		}
 		if !scope.Admin && (doc.Kind == model.KindBinding || doc.Kind == model.KindTenantSettings) {
 			c.Errors = append(c.Errors, doc.Kind+" is written by the admin only")
 		}

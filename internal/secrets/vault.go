@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"agent-sandbox/internal/model"
 )
 
 // VaultConfig reads secrets from HashiCorp Vault or OpenBao (same API) KV version 2.
@@ -151,7 +154,10 @@ func (v *Vault) Get(ctx context.Context, tenant, name string) (string, error) {
 	}
 	paths := []string{}
 	if tenant != "" {
-		paths = append(paths, strings.ReplaceAll(v.cfg.TenantPath, "{tenant}", tenant))
+		if err := model.CheckTenant(tenant); err != nil {
+			return "", fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+		paths = append(paths, strings.ReplaceAll(v.cfg.TenantPath, "{tenant}", url.PathEscape(tenant)))
 	}
 	paths = append(paths, v.cfg.SharedPath)
 	for _, p := range paths {

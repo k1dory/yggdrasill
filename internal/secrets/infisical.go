@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agent-sandbox/internal/model"
 )
 
 // InfisicalConfig reads secrets from Infisical (cloud or self-hosted) with a Machine Identity
@@ -102,6 +104,9 @@ func (i *Infisical) Get(ctx context.Context, tenant, name string) (string, error
 	}
 	paths := []string{}
 	if tenant != "" {
+		if err := model.CheckTenant(tenant); err != nil {
+			return "", fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
 		paths = append(paths, strings.ReplaceAll(i.cfg.TenantPath, "{tenant}", tenant))
 	}
 	paths = append(paths, i.cfg.SharedPath)
