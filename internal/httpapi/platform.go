@@ -1317,7 +1317,10 @@ const (
 	CodeCursorExpired     = "cursor_expired"       // 410: events after the cursor were deleted (event retention)
 	CodePreviewTaken      = "preview_host_taken"   // 409: another sandbox holds the preview host
 	CodeServicePort       = "service_port_taken"   // 409: another service of the sandbox has the port
-	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services, or cannot do the file operation
+	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services, or cannot do the file operation or give a message back
+	CodeMessageTaken      = "message_taken"        // 409: the agent has the message
+	CodeMessageFailed     = "message_failed"       // 409: its run ended before the agent confirmed it
+	CodeQueueFull         = "queue_full"           // 429: too many messages of the chat wait
 	CodeVersionMismatch   = "version_mismatch"     // 412: the file is not of the version the request names
 	CodeNotEmpty          = "directory_not_empty"  // 409: deleting a directory needs recursive
 	CodeTargetExists      = "target_exists"        // 409: a rename never replaces
@@ -1423,7 +1426,13 @@ func writeOrchErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrDuplicate):
 		// Not a lost race (retrying does not help): another sandbox holds the value.
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodePreviewTaken}, err)
-	case errors.Is(err, orchestrator.ErrFilesOutdated):
+	case errors.Is(err, orchestrator.ErrMessageTaken):
+		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeMessageTaken}, err)
+	case errors.Is(err, orchestrator.ErrMessageFailed):
+		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeMessageFailed}, err)
+	case errors.Is(err, orchestrator.ErrQueueFull):
+		writeErrWith(w, http.StatusTooManyRequests, ErrorBody{Code: CodeQueueFull}, err)
+	case errors.Is(err, orchestrator.ErrFilesOutdated), errors.Is(err, orchestrator.ErrRecallOutdated):
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeRunnerOutdated}, err)
 	case errors.Is(err, orchestrator.ErrBusy):
 		writeBusy(w, err)

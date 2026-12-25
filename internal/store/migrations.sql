@@ -616,6 +616,48 @@ DROP TRIGGER IF EXISTS runs_settings_erased ON runs;
 CREATE TRIGGER runs_settings_erased BEFORE INSERT OR UPDATE ON runs FOR EACH ROW
     WHEN (NEW.erased_at IS NOT NULL AND NEW.settings IS NOT NULL) EXECUTE FUNCTION runs_settings_erased();
 
+-- step 23: messages of a person
+-- One row for each message of POST /messages: where it is and what became of it. event_id: the input
+-- event it is to run_id (0: it is in the run's task). turn_id: the event of the turn that shows it.
+-- The runs' trigger moves the state, so a replica of an older release moves it too.
+CREATE TABLE IF NOT EXISTS messages (
+    id         text PRIMARY KEY,
+    sandbox_id text NOT NULL,
+    chat_id    text NOT NULL DEFAULT '',
+    run_id     text NOT NULL,
+    event_id   bigint NOT NULL DEFAULT 0,
+    turn_id    bigint NOT NULL DEFAULT 0,
+    state      text NOT NULL DEFAULT 'waiting',
+    text       text NOT NULL DEFAULT '',
+    client     jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS messages_run ON messages (run_id, event_id);
+CREATE INDEX IF NOT EXISTS messages_turn ON messages (sandbox_id, turn_id);
+CREATE INDEX IF NOT EXISTS messages_waiting ON messages (sandbox_id, chat_id) WHERE state IN ('waiting', 'recalled');
+-- recalls_input: the runner it was handed to gives back a message its agent has not got.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS recalls_input boolean NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION runs_move_messages() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.erased_at IS NOT NULL THEN
+        DELETE FROM messages WHERE run_id = NEW.id;
+        RETURN NULL;
+    END IF;
+    IF OLD.status = 'queued' AND NEW.status = 'running' THEN
+        UPDATE messages SET state = 'taken', text = '' WHERE run_id = NEW.id AND event_id = 0 AND state = 'waiting';
+    END IF;
+    IF NEW.input_taken IS DISTINCT FROM OLD.input_taken THEN
+        UPDATE messages SET state = 'taken' WHERE run_id = NEW.id AND event_id > 0 AND event_id <= NEW.input_taken AND state = 'waiting';
+    END IF;
+    RETURN NULL;
+END
+$$;
+DROP TRIGGER IF EXISTS runs_move_messages ON runs;
+CREATE TRIGGER runs_move_messages AFTER UPDATE OF status, input_taken, erased_at ON runs FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.input_taken IS DISTINCT FROM NEW.input_taken OR OLD.erased_at IS DISTINCT FROM NEW.erased_at)
+    EXECUTE FUNCTION runs_move_messages();
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

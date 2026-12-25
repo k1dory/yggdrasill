@@ -47,7 +47,9 @@ type Memory struct {
 	batches    map[string]memBatch      // run|batch id → progress (Postgres: run_output_batches)
 	partials   map[string]RunPartial    // run id → its draft (Postgres: run_partials)
 	// idemNow is the clock of Idempotency-Key reservations (time.Now; tests move it to age one).
-	idemNow func() time.Time
+	idemNow  func() time.Time
+	messages map[string]*model.SentMessage
+	recalls  map[string]bool // the runs whose runner gives messages back
 }
 
 // SetIdempotencyClock replaces the clock reservations are dated and aged by (tests: a
@@ -541,7 +543,7 @@ func (m *Memory) ListRuns(_ context.Context, sandboxID string) ([]*model.Run, er
 	return m.runsOf(sandboxID), nil
 }
 
-func (m *Memory) AppendQueuedTask(_ context.Context, runID, text string, said *KeyedSaid) (*model.Run, error) {
+func (m *Memory) AppendQueuedTask(_ context.Context, runID, text string, said *KeyedSaid, msg *model.SentMessage) (*model.Run, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.runs[runID]
@@ -555,6 +557,7 @@ func (m *Memory) AppendQueuedTask(_ context.Context, runID, text string, said *K
 		return nil, err
 	}
 	r.Task += text
+	m.addMessageLocked(msg, runID, 0, 0)
 	return cloneRun(r), nil
 }
 
@@ -590,6 +593,7 @@ func (m *Memory) ClaimRun(_ context.Context, runID string, startedAt time.Time, 
 	r.AgentVersion, r.AgentRef, r.AgentRevision = stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision
 	r.EnvironmentRef, r.EnvironmentRevision = stamp.EnvironmentRef, stamp.EnvironmentRevision
 	r.SwitchesModel = stamp.SwitchesModel
+	m.claimMessagesLocked(r.ID, stamp)
 	return cloneRun(r), nil
 }
 
@@ -1868,6 +1872,7 @@ func (m *Memory) appendEventLocked(e *model.Event) {
 	}
 	c := *e
 	m.events = append(m.events, &c)
+	m.addEventMessageLocked(e)
 }
 
 // memUndo restores what a RunDelivery write changed when it fails at its fault point: the memory
@@ -2057,6 +2062,7 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 		}
 		return nil, err
 	}
+	m.settleMessagesLocked(&s)
 	return cloneRun(r), nil
 }
 
@@ -2106,6 +2112,7 @@ func (m *Memory) ClaimRunFor(_ context.Context, sandboxID, runID string, started
 	r.AgentVersion, r.AgentRef, r.AgentRevision = stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision
 	r.EnvironmentRef, r.EnvironmentRevision = stamp.EnvironmentRef, stamp.EnvironmentRevision
 	r.SwitchesModel = stamp.SwitchesModel
+	m.claimMessagesLocked(r.ID, stamp)
 	start := &model.Event{SandboxID: sandboxID, Tenant: r.Tenant, Slug: r.Slug, RunID: r.ID, Type: model.EventRunStart, Data: r.AgentVersion}
 	m.appendEventLocked(start)
 	return cloneRun(r), start, nil
@@ -2231,13 +2238,6 @@ func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event)
 		return err
 	}
 	m.runs[r.ID] = n
-	m.inRunsChatLocked(e)
-	m.nextEvent++
-	e.ID = m.nextEvent
-	if e.At.IsZero() {
-		e.At = time.Now()
-	}
-	c := *e
-	m.events = append(m.events, &c)
+	m.appendEventLocked(e)
 	return nil
 }

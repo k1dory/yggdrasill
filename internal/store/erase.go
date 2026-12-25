@@ -390,6 +390,7 @@ func (m *Memory) eraseRunsLocked(sandboxID, chat string, now time.Time) {
 		if r.SandboxID == sandboxID && (chat == EveryChat || r.ChatID == chat) && r.ErasedAt == nil {
 			m.eraseAgentLocked(sandboxID, model.EraseSession, r.Session)
 			r.Task, r.Session, r.Settings, r.ErasedAt = "", "", nil, &now
+			m.dropMessagesLocked(r.ID)
 		}
 	}
 }

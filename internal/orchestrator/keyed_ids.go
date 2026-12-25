@@ -116,10 +116,11 @@ func (o *Orchestrator) keyedRunWaits(ctx context.Context, run *model.Run) (bool,
 
 // insertRun records a queued run and its run.queued event. A keyed request's run (the one
 // named from its seed) and its event are one store write (CreateKeyedRun): an attempt that
-// finds the run later finds the user turn the conversation shows for it too.
-func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run) error {
-	e := model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunQueued, Data: r.ResumeOf}
-	if seed := keyedSeed(ctx); seed == "" || r.ID != KeyedID(seed, "run") {
+// finds the run later finds the user turn the conversation shows for it too. So are the run and
+// the message msg it starts with.
+func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run, msg *model.SentMessage) error {
+	e := model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunQueued, Data: r.ResumeOf, Message: msg}
+	if seed := keyedSeed(ctx); msg == nil && (seed == "" || r.ID != KeyedID(seed, "run")) {
 		if err := o.Store.CreateRun(ctx, r); err != nil {
 			return err
 		}

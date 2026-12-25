@@ -47,6 +47,7 @@ func (g *Gateway) routes() *routeMux {
 	mux.HandleFunc("POST /agent/runs/{run}/events", g.agent(g.appendOutput))
 	mux.HandleFunc("POST /agent/runs/{run}/partial", g.agent(g.partial))
 	mux.HandleFunc("GET /agent/runs/{run}/input", g.agent(g.pollInput))
+	mux.HandleFunc("POST /agent/runs/{run}/input/{event}", g.agent(g.recallAnswer))
 	mux.HandleFunc("POST /agent/runs/{run}/finish", g.agent(g.finish))
 	mux.HandleFunc("GET /agent/erasures", g.agent(g.agentErasures))
 	mux.HandleFunc("DELETE /agent/erasures/{erasure}", g.agent(g.agentErased))
@@ -131,6 +132,7 @@ func (g *Gateway) nextRun(w http.ResponseWriter, r *http.Request, id *identity.I
 	run, err := g.Orch.NextRunOf(r.Context(), id.SandboxID, orchestrator.Runner{Owner: runOwner(id),
 		SwitchesModel: slices.Contains(r.Header.Values("X-Runner-Can"), "switch-model"),
 		TakesSettings: slices.Contains(r.Header.Values("X-Runner-Can"), "turn-settings"),
+		RecallsInput:  slices.Contains(r.Header.Values("X-Runner-Can"), "recall-input"),
 		ErasesFiles:   slices.Contains(r.Header.Values("X-Runner-Can"), "erase-files")}, waitParam(r))
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, r.Context().Err()) && err != nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -293,7 +295,7 @@ func (g *Gateway) pollInput(w http.ResponseWriter, r *http.Request, id *identity
 	known := r.URL.Query().Get("queued")
 	// A runner that gives its harness no messages (before it started, after its input closed) asks
 	// for the cancel only (?watch=1): the messages stay on record as never handed out.
-	types := []string{model.EventInput, model.EventReply, model.EventRunCancel, model.EventRunClose}
+	types := []string{model.EventInput, model.EventRecall, model.EventReply, model.EventRunCancel, model.EventRunClose}
 	if r.URL.Query().Get("watch") == "1" {
 		types = []string{model.EventRunCancel}
 	} else if run.InputOffered == nil || *run.InputOffered < after {
@@ -338,6 +340,11 @@ func (g *Gateway) pollInput(w http.ResponseWriter, r *http.Request, id *identity
 				continue
 			}
 			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			// Read once they are the runner's: until then a message can be cancelled without it.
+			if out, err = g.Orch.WithoutCancelled(r.Context(), run.ID, out); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}

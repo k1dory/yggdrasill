@@ -421,6 +421,8 @@ type Run struct {
 	// was recorded), InputTaken the last one its harness took, as the runner says (nil: it does not).
 	InputOffered *int64 `json:"-"`
 	InputTaken   *int64 `json:"-"`
+	// Carries are the input events of the run before whose messages are this run's task, when it is queued.
+	Carries []int64 `json:"-"`
 	// SwitchesModel: the run's runner said it takes a message that asks for another model.
 	SwitchesModel bool `json:"-"`
 }
@@ -480,6 +482,10 @@ type Message struct {
 	ChatID string `json:"chat_id,omitempty"`
 	// Model is the model a user turn asked for ("": the profile's).
 	Model string `json:"model,omitempty"`
+	// MessageID, State and Client are those of a user turn sent as a message (SentMessage).
+	MessageID string            `json:"message_id,omitempty"`
+	State     string            `json:"state,omitempty"` // when the turn was read
+	Client    map[string]string `json:"client,omitempty"`
 }
 
 // MessagePartial is the data of an `event: partial` frame of messages/stream: Text continues the
@@ -766,6 +772,8 @@ type Event struct {
 	At        time.Time `json:"at"`
 	Model     string    `json:"model,omitempty"`   // input: the model the message asked for; "": the profile's
 	ChatID    string    `json:"chat_id,omitempty"` // its run's chat; "": the main one, or an event of no run
+
+	Message *SentMessage `json:"-"` // to be stored with the event that brings it
 }
 
 // Egress is the payload of an egress.* event: one request the agent made through the gateway.
@@ -806,6 +814,7 @@ const (
 	EventRunCancel = "run.cancel" // control event: the runner must stop the harness
 	EventRunClose  = "run.close"  // control event: the runner closes the harness's input; the run ends when the harness does
 	EventInput     = "input"
+	EventRecall    = "input.recall" // data: the id of an input event the runner is to give back
 	EventReply     = "reply"        // data: the answer to a request of the agent (acpx.Reply JSON), control plane → pod
 	EventFSRequest = "fs.request"   // data: FSRequest JSON (control plane → pod)
 	EventFSResult  = "fs.result"    // data: FSResult JSON (pod → control plane)

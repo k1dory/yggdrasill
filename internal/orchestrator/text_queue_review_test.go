@@ -79,7 +79,7 @@ type reviewClaimBeforeAppendStore struct {
 	claim   bool
 }
 
-func (s *reviewClaimBeforeAppendStore) AppendQueuedTask(ctx context.Context, id, text string, said *store.KeyedSaid) (*model.Run, error) {
+func (s *reviewClaimBeforeAppendStore) AppendQueuedTask(ctx context.Context, id, text string, said *store.KeyedSaid, msg *model.SentMessage) (*model.Run, error) {
 	if s.claim {
 		s.claim = false
 		queued, err := s.Store.QueuedRun(ctx, s.sandbox)
@@ -90,7 +90,7 @@ func (s *reviewClaimBeforeAppendStore) AppendQueuedTask(ctx context.Context, id,
 			return nil, err
 		}
 	}
-	return s.Store.AppendQueuedTask(ctx, id, text, said)
+	return s.Store.AppendQueuedTask(ctx, id, text, said, msg)
 }
 
 // Deterministically put the claim between Say's snapshot and its conditional append.

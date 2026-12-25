@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"agent-sandbox/internal/harness"
 	"agent-sandbox/internal/model"
@@ -36,9 +37,19 @@ func (o *Orchestrator) Say(ctx context.Context, sandboxID, text string) (run *mo
 // message for another model than the run's becomes the next run. So does one for a chat whose run is
 // in progress while another chat waits (othersWait), and one with other settings than the run has.
 func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text string, to To) (run *model.Run, how string, err error) {
+	run, how, _, err = o.Send(ctx, sandboxID, text, to)
+	return run, how, err
+}
+
+// Send is SayTo that also returns the message's id ("": an attempt of a release without them).
+func (o *Orchestrator) Send(ctx context.Context, sandboxID, text string, to To) (run *model.Run, how, id string, err error) {
 	if strings.TrimSpace(text) == "" {
-		return nil, "", fmt.Errorf("%w: text is required", ErrBadRequest)
+		return nil, "", "", fmt.Errorf("%w: text is required", ErrBadRequest)
 	}
+	if err := CheckClient(to.Client); err != nil {
+		return nil, "", "", err
+	}
+	msg := &model.SentMessage{ID: idFor(ctx, "msg"), SandboxID: sandboxID, Client: to.Client, CreatedAt: time.Now()}
 	// Choosing the run that carries the message and recording it happen under one lock per
 	// sandbox, shared by every replica: two messages sent at once cannot both see "no run in
 	// progress" and start two conversations. Waking the sandbox needs the tenant lock, so it
@@ -51,7 +62,7 @@ func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text string, to To)
 		if run, how, wake, said, err = o.keyedSaid(ctx, sandboxID); err != nil || said {
 			return err
 		}
-		run, how, wake, err = o.say(ctx, sandboxID, text, to)
+		run, how, wake, err = o.say(ctx, sandboxID, text, to, msg)
 		if errors.Is(err, store.ErrAlreadySaid) {
 			run, how, wake, _, err = o.keyedSaid(ctx, sandboxID)
 			return err
@@ -66,10 +77,17 @@ func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text string, to To)
 		// recorded, so the retry finds it and wakes again (keyedSaid) instead of saying it twice.
 		err = o.wakeKeyed(ctx, sandboxID, run.ID)
 	}
-	return run, how, err
+	if err == nil && keyedSeed(ctx) != "" {
+		if _, gerr := o.Store.GetMessage(ctx, sandboxID, msg.ID); errors.Is(gerr, store.ErrNotFound) {
+			return run, how, "", nil // delivered by a replica of an older release
+		} else if gerr != nil {
+			return run, how, "", gerr
+		}
+	}
+	return run, how, msg.ID, err
 }
 
-func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (*model.Run, string, bool, error) {
+func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, msg *model.SentMessage) (*model.Run, string, bool, error) {
 	sb, err := o.Store.GetSandbox(ctx, sandboxID)
 	if err != nil {
 		return nil, "", false, err
@@ -88,6 +106,12 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 	chat, err := o.ChatKey(ctx, sandboxID, to.Chat)
 	if err != nil {
 		return nil, "", false, err
+	}
+	msg.ChatID = chat
+	if n, err := o.Store.WaitingMessages(ctx, sandboxID, chat); err != nil {
+		return nil, "", false, err
+	} else if n >= model.MaxWaitingMessages {
+		return nil, "", false, fmt.Errorf("%w: %d messages of the chat wait for the agent", ErrQueueFull, n)
 	}
 	runs, err := o.Store.ListRuns(ctx, sandboxID)
 	if err != nil {
@@ -119,7 +143,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 	asleep := sb.Status == model.StatusSleeping || sb.Status == model.StatusError
 	if active != nil && !o.streamsInput(sb) {
 		if newest.Status == model.RunQueued && newest.RequestedModel == requested && newest.Settings.Same(settings) {
-			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files))
+			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files), inTask(msg, text))
 			if err == nil {
 				o.Touch(ctx, sandboxID)
 				return r, DeliveredInput, asleep, nil
@@ -131,7 +155,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 		}
 		// The session of the run it continues is known once that run has spoken; NextRun
 		// resolves it when this one starts.
-		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -151,25 +175,25 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 			active, closing = newest, false
 		}
 		if closing || !o.takes(sb, active, requested, settings) {
-			r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 			if err != nil {
 				return nil, "", false, err
 			}
 			return r, DeliveredResumed, wake, nil
 		}
-		if err := o.input(ctx, sandboxID, active.ID, text, &requested, saidWith(ctx, active.ID, to.Files)); err != nil {
+		if err := o.input(ctx, sandboxID, active.ID, text, &requested, saidWith(ctx, active.ID, to.Files), msg); err != nil {
 			return nil, "", false, err
 		}
 		return active, DeliveredInput, asleep, nil
 	}
 	if last != nil {
-		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
 		return r, DeliveredResumed, wake, nil
 	}
-	r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ChatID: chat, RequestedModel: requested, Settings: settings})
+	r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ChatID: chat, RequestedModel: requested, Settings: settings})
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -321,6 +345,9 @@ func (o *Orchestrator) Conversation(ctx context.Context, sandboxID string, after
 		if m, ok := o.message(ctx, *e, runs, v); ok {
 			msgs = append(msgs, m)
 		}
+	}
+	if err := o.nameMessages(ctx, sandboxID, msgs); err != nil {
+		return nil, after, err
 	}
 	if len(evs) < limit {
 		next = max(next, head)

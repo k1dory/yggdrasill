@@ -56,7 +56,9 @@ func chatUploads(ctx context.Context, db interface {
 }, sandboxID, chat string) ([]string, error) {
 	rows, err := db.Query(ctx, `SELECT task FROM runs WHERE sandbox_id=$1 AND chat_id=$2 AND erased_at IS NULL AND strpos(task, '/workspace/uploads/') > 0
 		UNION ALL
-		SELECT data FROM events WHERE sandbox_id=$1 AND chat_id=$2 AND run_id <> '' AND type='input' AND strpos(data, '/workspace/uploads/') > 0`, sandboxID, chat)
+		SELECT data FROM events WHERE sandbox_id=$1 AND chat_id=$2 AND run_id <> '' AND type='input' AND strpos(data, '/workspace/uploads/') > 0
+		UNION ALL
+		SELECT text FROM messages WHERE sandbox_id=$1 AND chat_id=$2 AND state='cancelled' AND strpos(text, '/workspace/uploads/') > 0`, sandboxID, chat)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +158,11 @@ func (m *Memory) chatUploadsLocked(sandboxID, chat string) []string {
 	for _, e := range m.events {
 		if e.SandboxID == sandboxID && e.ChatID == chat && e.RunID != "" && e.Type == model.EventInput {
 			texts = append(texts, e.Data)
+		}
+	}
+	for _, s := range m.messages {
+		if s.SandboxID == sandboxID && s.ChatID == chat && s.State == model.MessageCancelled {
+			texts = append(texts, s.Text)
 		}
 	}
 	return uploadsOf(texts)

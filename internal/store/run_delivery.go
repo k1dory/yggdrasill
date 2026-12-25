@@ -19,6 +19,7 @@ import (
 type RunDelivery interface {
 	RunInputs
 	RunPartials
+	Messages
 	Chats
 	Services
 	Erasures
@@ -141,6 +142,8 @@ type Settle struct {
 	// past InputTaken, read in the same transaction: no message can reach the run, or its runner,
 	// after that. It must not use the store.
 	Leave func(r *model.Run, input []*model.Event) (next []*model.Run, events []*model.Event)
+	// Messages is what became of the messages the run leaves (MessageOutcome); Leave may fill it in.
+	Messages *MessageOutcome
 	// Sandbox, when set: only while the run's sandbox is still in this status (and at this
 	// revision, unless 0; ErrFenced otherwise), checked in the same transaction and held against a concurrent
 	// change of the sandbox until the commit. A stop cancels the run of the pod it stopped,

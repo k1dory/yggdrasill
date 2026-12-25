@@ -92,7 +92,8 @@ func noteSaidTx(ctx context.Context, tx pgx.Tx, said *KeyedSaid, over string) er
 // inputNotTakenTx is the run's input past what its harness took, in the settle's transaction: the run's
 // row is locked, so no message is on its way to it.
 func inputNotTakenTx(ctx context.Context, tx pgx.Tx, r *model.Run) ([]*model.Event, error) {
-	rows, err := tx.Query(ctx, `SELECT id, data, at, model FROM events WHERE sandbox_id=$1 AND type=$2 AND run_id=$3 AND id > $4 ORDER BY id`,
+	rows, err := tx.Query(ctx, `SELECT id, data, at, model FROM events WHERE sandbox_id=$1 AND type=$2 AND run_id=$3 AND id > $4
+		AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id=$3 AND m.event_id=events.id AND m.state='cancelled') ORDER BY id`,
 		r.SandboxID, model.EventInput, r.ID, *raised(r.InputTaken, 0))
 	if err != nil {
 		return nil, err
@@ -155,13 +156,14 @@ func (m *Memory) TakeRunInputs(_ context.Context, runID string, last int64) erro
 	defer m.mu.Unlock()
 	if r, ok := m.runs[runID]; ok {
 		r.InputTaken = raised(r.InputTaken, last)
+		m.moveMessagesLocked(r.ID, func(s *model.SentMessage) bool { return s.EventID > 0 && s.EventID <= last }, model.MessageTaken)
 	}
 	return nil
 }
 
 func (m *Memory) inputNotTakenLocked(r *model.Run) (out []*model.Event) {
 	for _, e := range m.events {
-		if e.ID > *raised(r.InputTaken, 0) && e.RunID == r.ID && e.SandboxID == r.SandboxID && e.Type == model.EventInput {
+		if e.ID > *raised(r.InputTaken, 0) && e.RunID == r.ID && e.SandboxID == r.SandboxID && e.Type == model.EventInput && !m.cancelledLocked(r.ID, e.ID) {
 			c := *e
 			out = append(out, &c)
 		}

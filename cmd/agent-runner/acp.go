@@ -127,8 +127,9 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 		}}
 	go cl.drafts.send(runCtx, c, run.ID)
 	conn := wire.Connect(cl)
+	var input sync.WaitGroup
 	exit := driveACP(runCtx, conn, cl, run, emit, chat, func(inputs inputSink) {
-		go forwardInput(runCtx, c, run.ID, inputs, cancel, chat)
+		input.Go(func() { forwardInput(runCtx, c, run.ID, inputs, cancel, chat) })
 		w.stop() // forwardInput reads the input from its start: a cancel since is its
 	})
 
@@ -156,6 +157,8 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 		<-readDone
 	}
 	spool.close(outputDrainBudget) // the output is delivered before the run is finished
+	cancel()
+	input.Wait() // so is what became of the messages it was asked for
 	return exit
 }
 
@@ -788,6 +791,7 @@ type promptQueue struct {
 	steering  []promptMessage // messages waiting for the worker, in order
 	steerBusy bool            // the worker is running
 	steerHeld bool            // the worker holds a message neither taken by the turn nor queued yet
+	steerID   int64           // the last one it held
 	// onReply takes a person's answer to a request of the agent (a reply input event).
 	onReply func(data string)
 	// onClose runs when the input closes: what waits on a person is given up.
@@ -879,7 +883,7 @@ func (q *promptQueue) steerAll() {
 		}
 		m := q.steering[0]
 		q.steering = q.steering[1:]
-		q.steerHeld = true
+		q.steerHeld, q.steerID = true, m.id
 		inTurn := q.inTurn && m.model == q.model
 		q.mu.Unlock()
 		taken := !failed && inTurn && q.steer(m.text)
