@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -63,12 +64,15 @@ func (p *Platform) proxyService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("a service is reached with plain HTTP requests only: no WebSocket"))
 		return
 	}
-	if r.ContentLength > maxServiceRequest {
-		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("a request to a service is at most %d bytes", maxServiceRequest))
-		return
-	}
 	if sb.Status != model.StatusRunning || sb.IP == "" {
 		writeServiceErr(w, fmt.Errorf("%w: it is %s", orchestrator.ErrNotRunning, sb.Status))
+		return
+	}
+	// Whole before the service sees any of it: once an answer begins, the server reads no more of the
+	// request, and a service may answer while it still reads.
+	body, err := readBody(w, r, maxServiceRequest)
+	if err != nil {
+		writeBodyErr(w, err)
 		return
 	}
 	p.Orch.Touch(r.Context(), sb.ID)
@@ -83,7 +87,10 @@ func (p *Platform) proxyService(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), serviceTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
-	r.Body = http.MaxBytesReader(w, r.Body, maxServiceRequest)
+	r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, int64(len(body)), nil
+	if len(body) > 0 {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	(&httputil.ReverseProxy{
 		Transport: serviceTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -107,10 +114,7 @@ func (p *Platform) proxyService(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			var tooLarge *http.MaxBytesError
 			switch {
-			case errors.As(err, &tooLarge):
-				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("a request to a service is at most %d bytes", maxServiceRequest))
 			case errors.Is(err, errServiceAnswer):
 				writeErrWith(w, http.StatusBadGateway, ErrorBody{Code: CodeServiceTooLarge}, err)
 			case errors.Is(err, context.DeadlineExceeded):

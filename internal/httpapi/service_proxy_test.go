@@ -116,7 +116,8 @@ func TestWhatAServiceMayNotSendOrGet(t *testing.T) {
 				w.(http.Flusher).Flush()
 			}
 		default:
-			_, _ = io.Copy(w, r.Body)
+			b, _ := io.ReadAll(r.Body)
+			_, _ = w.Write(b)
 		}
 	})
 	if resp, body := p.proxy(t, "POST", "/echo", big, nil); resp.StatusCode != 200 || len(body) != 1<<20 {
