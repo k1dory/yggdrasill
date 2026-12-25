@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	"agent-sandbox/internal/ingress"
 	"agent-sandbox/internal/model"
+	"agent-sandbox/internal/store"
 )
 
 // servedPod is a running sandbox at 127.0.0.1 with the private service web, served by h.
@@ -229,9 +231,13 @@ func TestAPrivateServiceHasNoPreview(t *testing.T) {
 			p.service(t, "PUT", "web", web(true), 200)
 			sb, _ = p.base.GetSandbox(t.Context(), p.sb.ID)
 			sb.Preview = preview
-			if err := p.base.UpdateSandbox(t.Context(), sb); err != nil {
-				t.Fatal(err)
+			if err := p.base.UpdateSandbox(t.Context(), sb); !errors.Is(err, store.ErrServicePrivate) {
+				t.Fatalf("the preview is opened: %v", err)
 			}
+			if s, _ := p.service(t, "PUT", "web", map[string]any{"command": "y", "port": port}, 200); !s.Private {
+				t.Fatalf("a PUT without the flag ends it: %+v", s)
+			}
+			open(409)
 			if got := shown(); got != 404 {
 				t.Fatalf("the preview of a private service answers %d", got)
 			}

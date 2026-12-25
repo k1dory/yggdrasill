@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"agent-sandbox/internal/model"
 )
@@ -17,10 +18,11 @@ import (
 type Services interface {
 	// PutService declares a service or replaces the one of its name, which gets a new Revision and
 	// no state. The same service again changes nothing, unless it has failed: then it is started
-	// again (a new Revision); Private alone changes without a restart. ErrPortTaken when another
-	// service of the sandbox has the port, ErrServicePrivate when the preview has it and s is private,
+	// again (a new Revision). private, not s.Private, says whether it is private: nil keeps what it
+	// is (a new one is not), and that alone changes without a restart. ErrPortTaken when another
+	// service of the sandbox has the port, ErrServicePrivate when it is private and the preview has it,
 	// ErrTooMany when a new one would be over max, ErrNotFound without the sandbox.
-	PutService(ctx context.Context, sandboxID string, s model.Service, max int) (out *model.Service, created bool, err error)
+	PutService(ctx context.Context, sandboxID string, s model.Service, private *bool, max int) (out *model.Service, created bool, err error)
 	GetService(ctx context.Context, sandboxID, name string) (*model.Service, error)
 	// ListServices is every service of the sandbox by name, without the logs.
 	ListServices(ctx context.Context, sandboxID string) ([]*model.Service, error)
@@ -45,6 +47,17 @@ var (
 	ErrServicePrivate = fmt.Errorf("%w: a private service and the preview cannot have the same port", ErrConflict)
 )
 
+// privateState is the SQLSTATE the triggers of step 25 refuse a preview of a private service with.
+const privateState = "ASP01"
+
+func privateService(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == privateState {
+		return fmt.Errorf("%w: %s", ErrServicePrivate, pg.Message)
+	}
+	return err
+}
+
 const (
 	serviceHead = `name, command, workdir, port, private, state, error, restarts, created_at, updated_at, revision, instance`
 	serviceCols = serviceHead + `, log`
@@ -67,8 +80,9 @@ func sameService(have, want *model.Service) bool {
 	return have.Command == want.Command && have.Workdir == want.Workdir && have.Port == want.Port && have.State != model.ServiceFailed
 }
 
-// placeService finds the service s replaces (nil: it is new) and checks the port and the limit.
-func placeService(all []*model.Service, s *model.Service, max int) (*model.Service, error) {
+// placeService finds the service s replaces (nil: it is new), checks the port and the limit and
+// settles s.Private.
+func placeService(all []*model.Service, s *model.Service, private *bool, max int) (*model.Service, error) {
 	var old *model.Service
 	for _, have := range all {
 		if have.Name == s.Name {
@@ -80,28 +94,29 @@ func placeService(all []*model.Service, s *model.Service, max int) (*model.Servi
 	if old == nil && len(all) >= max {
 		return nil, ErrTooMany
 	}
+	s.Private = old != nil && old.Private
+	if private != nil {
+		s.Private = *private
+	}
 	return old, nil
 }
 
-func (p *Postgres) PutService(ctx context.Context, sandboxID string, s model.Service, max int) (out *model.Service, created bool, err error) {
+func (p *Postgres) PutService(ctx context.Context, sandboxID string, s model.Service, private *bool, max int) (out *model.Service, created bool, err error) {
 	err = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		// The sandbox's row serialises the changes of its services, and keeps it from going away.
-		var preview int
-		err := tx.QueryRow(ctx, `SELECT COALESCE(preview_port, 0) FROM sandboxes WHERE id=$1 FOR NO KEY UPDATE`, sandboxID).Scan(&preview)
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM sandboxes WHERE id=$1 FOR NO KEY UPDATE`, sandboxID).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if s.Private && s.Port == preview {
-			return ErrServicePrivate
-		}
 		all, err := listServices(ctx, tx, sandboxID)
 		if err != nil {
 			return err
 		}
-		old, err := placeService(all, &s, max)
+		old, err := placeService(all, &s, private, max)
 		if err != nil {
 			return err
 		}
@@ -121,7 +136,7 @@ func (p *Postgres) PutService(ctx context.Context, sandboxID string, s model.Ser
 		return err
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, false, privateService(err)
 	}
 	return out, created, nil
 }
@@ -219,19 +234,19 @@ func (m *Memory) serviceLocked(sandboxID, name string) (*model.Service, error) {
 	return nil, ErrNotFound
 }
 
-func (m *Memory) PutService(_ context.Context, sandboxID string, s model.Service, max int) (*model.Service, bool, error) {
+func (m *Memory) PutService(_ context.Context, sandboxID string, s model.Service, private *bool, max int) (*model.Service, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	in, err := m.servicesLocked(sandboxID)
 	if err != nil {
 		return nil, false, err
 	}
-	if p := m.sandboxes[sandboxID].Preview; s.Private && p != nil && p.Port == s.Port {
-		return nil, false, ErrServicePrivate
-	}
-	old, err := placeService(in.all, &s, max)
+	old, err := placeService(in.all, &s, private, max)
 	if err != nil {
 		return nil, false, err
+	}
+	if p := m.sandboxes[sandboxID].Preview; s.Private && p != nil && p.Port == s.Port {
+		return nil, false, ErrServicePrivate
 	}
 	if old != nil && sameService(old, &s) {
 		if old.Private != s.Private {

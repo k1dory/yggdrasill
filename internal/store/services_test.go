@@ -22,7 +22,7 @@ func TestServicesOfASandbox(t *testing.T) {
 		serviceSandbox(t, st, "sb_1")
 		serviceSandbox(t, st, "sb_2")
 		put := func(sb, name, command string, port int) (*model.Service, bool, error) {
-			return st.PutService(ctx, sb, model.Service{Name: name, Command: command, Workdir: ".", Port: port}, 2)
+			return st.PutService(ctx, sb, model.Service{Name: name, Command: command, Workdir: ".", Port: port}, nil, 2)
 		}
 		web, created, err := put("sb_1", "web", "run", 3000)
 		if err != nil || !created || web.Revision == 0 || web.CreatedAt.IsZero() {
@@ -128,7 +128,7 @@ func TestEgressOfAServiceKeepsNoSandboxAwake(t *testing.T) {
 		if !touched() {
 			t.Error("without services")
 		}
-		if _, _, err := st.PutService(ctx, "sb_1", model.Service{Name: "web", Command: "run", Workdir: ".", Port: 3000}, 3); err != nil {
+		if _, _, err := st.PutService(ctx, "sb_1", model.Service{Name: "web", Command: "run", Workdir: ".", Port: 3000}, nil, 3); err != nil {
 			t.Fatal(err)
 		}
 		if touched() {

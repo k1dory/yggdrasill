@@ -814,13 +814,13 @@ also after a sleep) and starts it again when it ends.
   with services a request that leaves it counts as activity only during a run. Visits to the preview
   count as before.
 - **Private.** `"private": true` keeps the service from any preview: opening one on its port, or making
-  the service of an open preview private, is refused (409 `service_private`), and the preview looks at
-  the flag with every request. It is reached with `/v1/sandboxes/{id}/services/{name}/proxy/{path}`, by
+  the service of an open preview private, is refused (409 `service_private`). A `PUT` without the field
+  leaves it as it was: only `"private": false` ends it. It is reached with `/v1/sandboxes/{id}/services/{name}/proxy/{path}`, by
   the API's callers only, as any other service is. The service gets neither the caller's `Authorization`
   nor cookies; its answers carry `X-Service-Response: 1`, the API's own errors do not. A sandbox that does
-  not run is 409 `sandbox_not_running`, a silent port 502 `service_not_listening`. Use `private` when
-  every replica of the control plane is of a release that has it: an older one does not know the flag
-  and would show the port.
+  not run is 409 `sandbox_not_running`, a silent port 502 `service_not_listening`. During
+  an upgrade the database holds the rule, for replicas of an older release too: such a one answers a
+  body with `private` 400, leaves the flag alone and cannot open a preview on the port (500).
 - **Ports.** `GET /v1/sandboxes/{id}/ports` lists what listens in the running sandbox, declared or not:
   `port`, `address`, `public` (beyond loopback) and the `service` it is of.
 - **Rights.** A service has the uid, the network policy and the environment of the agent's processes,

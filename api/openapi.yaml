@@ -581,7 +581,7 @@ paths:
                 command: { type: string, maxLength: 4096, description: "Run by `/bin/sh -lc`" }
                 workdir: { type: string, maxLength: 1024, description: "Directory inside the workspace, relative to it (or under `/workspace`); absent: its root. The checkout is `repo`" }
                 port: { type: integer, minimum: 1, maximum: 65535, description: "The port the command listens on, on all addresses (`0.0.0.0`): the preview cannot reach a loopback one. Not 4480, the sandbox's own" }
-                private: { type: boolean, default: false, description: "No preview shows it: it is reached with `/services/{name}/proxy/` only. Changing this alone does not restart it" }
+                private: { type: boolean, description: "No preview shows it: it is reached with `/services/{name}/proxy/` only. Absent: as it was, `false` for a new service; only an explicit `false` ends it. Changing this alone does not restart it" }
       responses:
         "200":
           description: Replaced, or as it was

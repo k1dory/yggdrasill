@@ -48,13 +48,13 @@ func (p *Platform) putService(w http.ResponseWriter, r *http.Request) {
 		Command string `json:"command"`
 		Workdir string `json:"workdir"`
 		Port    int    `json:"port"`
-		Private bool   `json:"private"`
+		Private *bool  `json:"private"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeBodyErr(w, err)
 		return
 	}
-	s, created, err := p.Orch.PutService(r.Context(), sb, model.Service{Name: r.PathValue("name"), Command: req.Command, Workdir: req.Workdir, Port: req.Port, Private: req.Private})
+	s, created, err := p.Orch.PutService(r.Context(), sb, model.Service{Name: r.PathValue("name"), Command: req.Command, Workdir: req.Workdir, Port: req.Port}, req.Private)
 	if err != nil {
 		writeServiceErr(w, err)
 		return
