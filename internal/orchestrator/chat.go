@@ -34,7 +34,7 @@ func (o *Orchestrator) Say(ctx context.Context, sandboxID, text string) (run *mo
 // SayTo is Say to a chat of the sandbox and a model of those its profile allows. An ACP
 // conversation changes the model between two turns; for another harness, or a runner that cannot, a
 // message for another model than the run's becomes the next run. So does one for a chat whose run is
-// in progress while another chat waits (othersWait).
+// in progress while another chat waits (othersWait), and one with other settings than the run has.
 func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text string, to To) (run *model.Run, how string, err error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, "", fmt.Errorf("%w: text is required", ErrBadRequest)
@@ -81,6 +81,10 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 	if err != nil {
 		return nil, "", false, err
 	}
+	settings, err := o.turnSettings(sb, to.Settings)
+	if err != nil {
+		return nil, "", false, err
+	}
 	chat, err := o.ChatKey(ctx, sandboxID, to.Chat)
 	if err != nil {
 		return nil, "", false, err
@@ -114,7 +118,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 	// with this message.
 	asleep := sb.Status == model.StatusSleeping || sb.Status == model.StatusError
 	if active != nil && !o.streamsInput(sb) {
-		if newest.Status == model.RunQueued && newest.RequestedModel == requested {
+		if newest.Status == model.RunQueued && newest.RequestedModel == requested && newest.Settings.Same(settings) {
 			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files))
 			if err == nil {
 				o.Touch(ctx, sandboxID)
@@ -127,7 +131,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 		}
 		// The session of the run it continues is known once that run has spoken; NextRun
 		// resolves it when this one starts.
-		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested})
+		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -146,8 +150,8 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 		if newest.Status == model.RunQueued && (closing || newest.Mode == model.RunMessage) {
 			active, closing = newest, false
 		}
-		if closing || !o.takes(sb, active, requested) {
-			r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested})
+		if closing || !o.takes(sb, active, requested, settings) {
+			r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 			if err != nil {
 				return nil, "", false, err
 			}
@@ -159,13 +163,13 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 		return active, DeliveredInput, asleep, nil
 	}
 	if last != nil {
-		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested})
+		r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
 		return r, DeliveredResumed, wake, nil
 	}
-	r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ChatID: chat, RequestedModel: requested})
+	r, wake, err := o.enqueue(ctx, sandboxID, &model.Run{Task: text, ChatID: chat, RequestedModel: requested, Settings: settings})
 	if err != nil {
 		return nil, "", false, err
 	}

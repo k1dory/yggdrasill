@@ -509,6 +509,8 @@ type RunStamp struct {
 	Owner string
 	// SwitchesModel: see model.Run.
 	SwitchesModel bool
+	// TakesSettings: the runner runs the run with its Settings; without it such a run is not claimed.
+	TakesSettings bool
 }
 
 // IdempotencyTTL is how long a stored response is replayed.

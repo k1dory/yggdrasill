@@ -844,6 +844,9 @@ func (p *Platform) listRuns(w http.ResponseWriter, r *http.Request) {
 	if runs == nil {
 		runs = []*model.Run{}
 	}
+	for _, r := range runs {
+		r.Settings = nil // up to 32 KiB each: GET /runs/{run} has them
+	}
 	if len(runs) > limit {
 		runs = runs[:limit]
 		last := runs[limit-1]
@@ -860,6 +863,7 @@ func (p *Platform) createRun(w http.ResponseWriter, r *http.Request) {
 		Task  string `json:"task"`
 		Model string `json:"model"`
 		Chat  string `json:"chat"`
+		model.TurnSettings
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeBodyErr(w, err)
@@ -869,7 +873,7 @@ func (p *Platform) createRun(w http.ResponseWriter, r *http.Request) {
 		writeKeyedRun(w, run, err)
 		return
 	}
-	run, err := p.Orch.CreateRunTo(r.Context(), r.PathValue("id"), req.Task, orchestrator.To{Chat: req.Chat, Model: req.Model})
+	run, err := p.Orch.CreateRunTo(r.Context(), r.PathValue("id"), req.Task, orchestrator.To{Chat: req.Chat, Model: req.Model, Settings: &req.TurnSettings})
 	if err != nil {
 		if run, ok, kerr := p.keyedRun(r, r.PathValue("id"), true); kerr != nil || ok {
 			writeKeyedRun(w, run, kerr)
@@ -1410,6 +1414,8 @@ func writeOrchErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, orchestrator.ErrTooLarge):
+		writeErr(w, http.StatusRequestEntityTooLarge, err)
 	case errors.Is(err, orchestrator.ErrBadRequest):
 		writeErr(w, http.StatusBadRequest, err)
 	case errors.Is(err, orchestrator.ErrForbidden):

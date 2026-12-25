@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestAHungCommandHoldsUpNoRun(t *testing.T) {
 	if len(w.list) != 20 {
 		t.Fatalf("%d left, want the 20 of the agent that hangs", len(w.list))
 	}
-	if len(w.polls[0]) != 1 {
+	if slices.Contains(w.polls[0], "erase-files") {
 		t.Fatalf("the poll said %q while something is left", w.polls[0])
 	}
 }

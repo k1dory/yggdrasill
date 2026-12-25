@@ -182,7 +182,8 @@ Only by the exact session id, only in the agent's home, and never through a symb
   attachments of messages the event retention had already removed.
 - What the agents' programs leave: their own logs (`~/.hermes/logs`, OpenCode's `log`), temporary files
   until the pod ends, and, in the databases of Codex, OpenCode and Hermes, the bytes of deleted rows
-  until the space is used again.
+  until the space is used again. If the pod stops while Codex deletes a session, rows of the thread may
+  stay in its database.
 - Sessions of an agent other than these four, and of conversations deleted before this release.
 - File listings and paths of the files API: only with the whole sandbox.
 - Logs: the harness's own output is in the pod's log, and in whatever collects it, along with the
@@ -195,6 +196,57 @@ Only by the exact session id, only in the agent's home, and never through a symb
 **Upgrade.** Delete conversations once every replica of the control plane runs this release. The
 database keeps an older one from storing text for a deleted conversation, but such a replica still
 lists the chat (without its title), and a sandbox whose delete it finishes keeps its conversations.
+
+### Instructions and permissions of one message
+
+`instructions` and `permissions` in `POST /messages` and `POST /runs` hold for the run that carries the
+message. A message whose settings differ from the open run's does not join it: it is queued as the next
+run of the same session (`delivery: resumed`), after a turn at most, and later messages wait behind it.
+The comparison is by content: equal settings do not start the agent again.
+
+```json
+{"text": "Review the report", "instructions": "Answer in one paragraph.",
+ "permissions": {"mode": "ask", "ask_timeout": 120, "deny_tools": ["Bash"]}}
+```
+
+`instructions` (up to 32 KiB, 413 above) go to the agent's system prompt after the profile's. They are
+in `GET /runs/{run}` until the conversation is deleted, and in no message list, event or log.
+`permissions` only narrow the profile: `mode` goes from `allow` to `ask` to `deny`. What the sandbox's
+harness cannot be held to is refused with 400 before the message is accepted. A runner of an older
+release does not run such a message, and the conversation says so.
+
+| Harness | `instructions` | `ask`, `deny` | Tool lists |
+|---|---|---|---|
+| Claude over ACP | yes | yes | yes |
+| `claude -p` | yes | 400: it asks nothing | 400 |
+| Codex over ACP | 400: it writes them into the session, where they stay | yes | 400 |
+| OpenCode | 400: the same | 400: an earlier "always allow" stays in its database and goes before a later `deny` | 400 |
+| Hermes | 400: not checked | 400: it asks only about commands it takes for dangerous | 400 |
+
+What the two modes stop, tried on the real agents by the image check (`hack/ci/images.sh`):
+
+| | Claude over ACP | Codex over ACP |
+|---|---|---|
+| Edit of a file | asked, refused | asked, refused |
+| Command | asked, refused, one that only reads included | asked when it wants out of the sandbox; otherwise it runs in Codex's read-only sandbox, and where that does not start (a pod) it fails |
+| Tool of an MCP server | asked, refused | asked, refused |
+| Profile in a mode that does not ask | put in `default` for the run | put in `read-only` for the run |
+| Rules that allow without asking | the settings files' are overruled | a `.rules` file of Codex, in its home, `/etc/codex` or the repository, makes the run fail, naming the file |
+| Reading | files of the agent's directory are read unasked; elsewhere asked | unasked |
+| No answer in `ask_timeout` | the action is refused, the turn goes on | Codex ends the turn on a refusal; the runner has it go on, at most 5 times in a row |
+
+Not stopped by either: hooks and MCP servers that the repository or the home directory configures start
+with the agent, and act as programs of their own; a process an earlier run left behind goes on.
+
+`allow_tools` and `deny_tools` (Claude's names, up to 64 each) take tools away: one that is not in
+`allow_tools`, or is in `deny_tools`, is not offered to the model. An MCP tool is
+`mcp__server__tool`. `Edit(path)` and `Write(path)` allow or deny only files the pattern matches,
+relative to the agent's directory (`**` any path, `*` and `?` within a name), by their real place: a
+link does not lead out of an allowed directory, or around a denied one. A rule names one tool: to keep
+`reports/` from changing, deny both `Edit(reports/**)` and `Write(reports/**)`, and `Bash`.
+
+With `ask` or `deny`, the message's or the profile's, Claude reads the attachments of the conversation
+without a question: those files alone, by their exact paths, and not through links.
 
 ### Another model for an existing sandbox
 
