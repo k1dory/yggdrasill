@@ -652,6 +652,29 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/chats:
+    get:
+      tags: [conversation]
+      summary: The chats of every sandbox the caller sees, the latest activity first
+      description: |
+        One request for a person's list of conversations: the state of each, whether its agent waits
+        for an answer, and how many messages wait. The main chat of a sandbox is in it before anything
+        is said. Wakes no sandbox and is not activity. A chat that becomes active between two pages
+        moves to the top: a client that pages keeps one entry for each `sandbox_id` and `id`, and
+        reads the first page again for news.
+      parameters:
+        - { name: tenant, in: query, schema: { type: string }, description: "Admin only; tenant tokens are scoped already" }
+        - { name: owner, in: query, schema: { type: string }, description: "Only the sandboxes of this owner" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string }, description: "`next_cursor` of the page before" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ChatPage" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/chats:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
@@ -3956,6 +3979,33 @@ components:
         sandbox_id: { type: string }
         title: { type: string }
         created_at: { type: string, format: date-time }
+    ChatPage:
+      type: object
+      required: [chats]
+      properties:
+        chats: { type: array, items: { $ref: "#/components/schemas/ChatState" } }
+        next_cursor: { type: string, description: "The next `cursor`; absent: the last page" }
+    ChatState:
+      type: object
+      required: [sandbox_id, id, title, state, last_activity, waiting]
+      properties:
+        sandbox_id: { type: string }
+        id: { type: string, description: "`main`: the one every sandbox has" }
+        title: { type: string }
+        state:
+          type: string
+          enum: [working, waiting_person, queued, error, idle]
+          description: "waiting_person: the agent asked something (pending_request); queued: a message waits for its run, also in a sandbox that sleeps; error: the last run failed or its sandbox was lost"
+        last_activity: { type: string, format: date-time, description: "When a message last came, or a run of the chat started or ended" }
+        pending_request: { type: string, description: "The oldest open request: POST /requests/{request_id}" }
+        last_run:
+          type: object
+          description: "Absent: nothing was said, or it was erased"
+          required: [id, status]
+          properties:
+            id: { type: string }
+            status: { type: string, enum: [queued, running, done, failed, cancelled] }
+        waiting: { type: integer, description: "Messages the agent has not got yet" }
     Message:
       type: object
       description: One turn of a sandbox's conversation, derived from the event stream

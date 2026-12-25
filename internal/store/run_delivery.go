@@ -21,6 +21,7 @@ type RunDelivery interface {
 	RunPartials
 	Messages
 	Chats
+	ChatList
 	Services
 	Erasures
 	AgentFiles

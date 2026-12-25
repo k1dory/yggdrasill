@@ -56,6 +56,7 @@ var attempts = map[string][]attempt{
 	"GET /v1/sandboxes/{id}/models":                   {{"/v1/sandboxes/{sb}/models", nil, 403}},
 	"POST /v1/sandboxes/{id}/chats":                   {{"/v1/sandboxes/{sb}/chats", map[string]any{"title": "x"}, 403}},
 	"GET /v1/sandboxes/{id}/chats":                    {{"/v1/sandboxes/{sb}/chats", nil, 403}},
+	"GET /v1/chats":                                   {{"/v1/chats?tenant=alice", nil, 403}, {"/v1/chats?owner=alice", nil, 200}},
 	"PATCH /v1/sandboxes/{id}/chats/{chat}":           {{"/v1/sandboxes/{sb}/chats/main", map[string]any{"title": "x"}, 403}},
 	"GET /v1/sandboxes/{id}/services":                 {{"/v1/sandboxes/{sb}/services", nil, 403}, {"/v1/sandboxes/{own}/services", nil, 200}},
 	"GET /v1/sandboxes/{id}/services/{name}":          {{"/v1/sandboxes/{sb}/services/web", nil, 403}, {"/v1/sandboxes/{own}/services/web", nil, 404}},

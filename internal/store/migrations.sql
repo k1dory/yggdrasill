@@ -658,6 +658,101 @@ CREATE TRIGGER runs_move_messages AFTER UPDATE OF status, input_taken, erased_at
     WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.input_taken IS DISTINCT FROM NEW.input_taken OR OLD.erased_at IS DISTINCT FROM NEW.erased_at)
     EXECUTE FUNCTION runs_move_messages();
 
+-- step 24: the list of chats
+-- One row for each chat a person can see, '' being the main one of its sandbox, kept by triggers so
+-- that a replica of an older release keeps it too. They run at commit (DEFERRED): the row is the last
+-- thing a transaction locks, whatever order it wrote runs, sandboxes and events in.
+CREATE TABLE IF NOT EXISTS chat_activity (
+    sandbox_id    text NOT NULL REFERENCES sandboxes (id) ON DELETE CASCADE,
+    chat_id       text NOT NULL,
+    tenant        text NOT NULL,
+    owner         text NOT NULL,
+    last_activity timestamptz NOT NULL,
+    last_run      text NOT NULL DEFAULT '',
+    last_run_at   timestamptz NOT NULL DEFAULT '-infinity',
+    PRIMARY KEY (sandbox_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS chat_activity_latest ON chat_activity (last_activity, sandbox_id, chat_id);
+CREATE INDEX IF NOT EXISTS chat_activity_tenant ON chat_activity (tenant, last_activity, sandbox_id, chat_id);
+CREATE INDEX IF NOT EXISTS chat_activity_owner ON chat_activity (owner, last_activity, sandbox_id, chat_id);
+CREATE INDEX IF NOT EXISTS runs_unfinished_chat ON runs (sandbox_id, chat_id) WHERE status IN ('queued', 'running');
+-- The lines of a run in which its agent asks a person something, or has the answer.
+CREATE INDEX IF NOT EXISTS events_requests ON events (run_id, id) WHERE type = 'run.output' AND data LIKE '{"type":"acp.request%';
+
+CREATE OR REPLACE FUNCTION chat_activity_of_sandbox() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO chat_activity (sandbox_id, chat_id, tenant, owner, last_activity)
+            SELECT id, '', tenant, owner, created_at FROM sandboxes WHERE id = NEW.id ON CONFLICT DO NOTHING;
+    ELSE
+        UPDATE chat_activity a SET tenant = s.tenant, owner = s.owner FROM sandboxes s WHERE s.id = NEW.id AND a.sandbox_id = s.id;
+    END IF;
+    RETURN NULL;
+END
+$$;
+DROP TRIGGER IF EXISTS chat_activity_new_sandbox ON sandboxes;
+CREATE CONSTRAINT TRIGGER chat_activity_new_sandbox AFTER INSERT ON sandboxes DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION chat_activity_of_sandbox();
+DROP TRIGGER IF EXISTS chat_activity_sandbox_moved ON sandboxes;
+CREATE CONSTRAINT TRIGGER chat_activity_sandbox_moved AFTER UPDATE OF tenant, owner ON sandboxes DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW WHEN (OLD.tenant <> NEW.tenant OR OLD.owner <> NEW.owner) EXECUTE FUNCTION chat_activity_of_sandbox();
+
+CREATE OR REPLACE FUNCTION chat_activity_of_chat() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.erased_at IS NOT NULL THEN
+        DELETE FROM chat_activity WHERE sandbox_id = NEW.sandbox_id AND chat_id = NEW.id;
+    ELSE
+        INSERT INTO chat_activity (sandbox_id, chat_id, tenant, owner, last_activity)
+            SELECT id, NEW.id, tenant, owner, NEW.created_at FROM sandboxes WHERE id = NEW.sandbox_id ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END
+$$;
+DROP TRIGGER IF EXISTS chat_activity_of_chat ON chats;
+CREATE CONSTRAINT TRIGGER chat_activity_of_chat AFTER INSERT OR UPDATE OF erased_at ON chats DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION chat_activity_of_chat();
+
+CREATE OR REPLACE FUNCTION chat_activity_of_run() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    newer boolean;
+BEGIN
+    SELECT (last_run_at, last_run) < (NEW.created_at, NEW.id) INTO newer FROM chat_activity
+        WHERE sandbox_id = NEW.sandbox_id AND chat_id = NEW.chat_id FOR UPDATE;
+    UPDATE chat_activity SET
+        last_activity = GREATEST(last_activity, NEW.created_at, NEW.started_at, NEW.finished_at),
+        last_run = CASE WHEN newer THEN NEW.id ELSE last_run END,
+        last_run_at = CASE WHEN newer THEN NEW.created_at ELSE last_run_at END
+        WHERE sandbox_id = NEW.sandbox_id AND chat_id = NEW.chat_id;
+    RETURN NULL;
+END
+$$;
+DROP TRIGGER IF EXISTS chat_activity_new_run ON runs;
+CREATE CONSTRAINT TRIGGER chat_activity_new_run AFTER INSERT ON runs DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION chat_activity_of_run();
+DROP TRIGGER IF EXISTS chat_activity_run_moved ON runs;
+CREATE CONSTRAINT TRIGGER chat_activity_run_moved AFTER UPDATE OF status ON runs DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW WHEN (OLD.status <> NEW.status) EXECUTE FUNCTION chat_activity_of_run();
+
+CREATE OR REPLACE FUNCTION chat_activity_of_input() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE chat_activity SET last_activity = NEW.at WHERE sandbox_id = NEW.sandbox_id AND chat_id = NEW.chat_id AND last_activity < NEW.at;
+    RETURN NULL;
+END
+$$;
+DROP TRIGGER IF EXISTS chat_activity_of_input ON events;
+CREATE CONSTRAINT TRIGGER chat_activity_of_input AFTER INSERT ON events DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW WHEN (NEW.type = 'input') EXECUTE FUNCTION chat_activity_of_input();
+
+INSERT INTO chat_activity (sandbox_id, chat_id, tenant, owner, last_activity, last_run, last_run_at)
+    SELECT c.sandbox_id, c.chat_id, c.tenant, c.owner, GREATEST(c.created_at, r.active), COALESCE(r.last_run, ''), COALESCE(r.last_run_at, '-infinity')
+    FROM (SELECT id AS sandbox_id, '' AS chat_id, tenant, owner, created_at FROM sandboxes
+          UNION ALL
+          SELECT s.id, c.id, s.tenant, s.owner, c.created_at FROM chats c JOIN sandboxes s ON s.id = c.sandbox_id WHERE c.erased_at IS NULL) c
+    LEFT JOIN (SELECT sandbox_id, chat_id, max(GREATEST(created_at, started_at, finished_at)) AS active, max(created_at) AS last_run_at,
+                      (array_agg(id ORDER BY created_at DESC, id DESC))[1] AS last_run
+               FROM runs GROUP BY sandbox_id, chat_id) r USING (sandbox_id, chat_id)
+    ON CONFLICT DO NOTHING;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.
