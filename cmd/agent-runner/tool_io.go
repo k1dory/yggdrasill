@@ -22,13 +22,17 @@ type toolIO struct {
 	mask *strings.Replacer // nil: nothing to mask
 	// calls are the fields not written yet, by tool call: an agent reports a call in many updates,
 	// and what it has is written with the call's next status line, the result with the last one.
-	// No line is written for them alone.
+	// No line is written for them alone, only for a new title (retitled).
 	calls map[string]*toolFields
 }
 
 type toolFields struct {
-	line harness.ACPLine // input, output, locations and their flags
+	line  harness.ACPLine // input, output, locations and their flags
+	title string          // as written last
 }
+
+// maxToolTitle bounds a title written for itself: it may be a whole script.
+const maxToolTitle = 4 << 10
 
 const masked = "[masked]"
 
@@ -206,4 +210,28 @@ func (t *toolIO) put(l *harness.ACPLine) {
 		l.Output, l.OutputTruncated = c.line.Output, c.line.OutputTruncated
 		delete(t.calls, l.ToolCallID)
 	}
+}
+
+// titled is the title of a call as it is written, which it remembers.
+func (t *toolIO) titled(id, title string) string {
+	title = t.text(title)
+	if c := t.calls[id]; c != nil && title != "" {
+		c.title = title
+	}
+	return title
+}
+
+// retitled is the title to write for itself, "" for none: an agent creates a call before its
+// arguments are there (Claude: "Terminal") and then names it by them (the command). So it is written
+// only where the arguments are kept.
+func (t *toolIO) retitled(id, title string) string {
+	c := t.calls[id]
+	if c == nil || title == "" || t.text(title) == c.title {
+		return ""
+	}
+	title = t.titled(id, title)
+	if len(title) > maxToolTitle {
+		title = strings.ToValidUTF8(title[:maxToolTitle], "") + "…"
+	}
+	return title
 }

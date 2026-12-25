@@ -404,7 +404,10 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
 - **Tool calls.** The conversation names the tools the agent used. `tool_io` keeps more: `input` the
   arguments and the files a call touches, `full` its result as well. A reader gets them with
   `?tools=full` on `/messages` and `/messages/stream`: a `tool` turn then has the call in `data`,
-  and its updates come as `tool_update` turns with the same `tool_call_id`. Each field is at most
+  and its updates come as `tool_update` turns with the same `tool_call_id`. An agent may start a call
+  before its arguments are there and name it by them afterwards (Claude's `Terminal` becomes the
+  command): with `tool_io` that comes at once, as an update with a `title` and no `status`; without it
+  the first title stays, since the new one is the arguments. Each field is at most
   16 KiB of JSON; a longer one is a string with its beginning and `input_truncated` or
   `output_truncated`, and the rest is not kept. Arguments and results may hold secrets: the runner
   replaces those it knows with `[masked]` (variables named like a token, key or password, passwords
@@ -482,7 +485,7 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   | `acp.session`     | `session_id`                                              | — (the run's session) |
   | `acp.message`     | `text` (the agent's chunks of one message, joined)        | `assistant` |
   | `acp.tool_call`   | `tool_call_id`, `title`, `kind`, `status`, `diffs[]` (`path`, `change`, `old_path`, `old_text`, `new_text`, `old_size`, `new_size`, `truncated`), `diffs_replace` | `tool` |
-  | `acp.tool_update` | `tool_call_id`, `status`, `diffs[]`, `diffs_replace`       | `log` |
+  | `acp.tool_update` | `tool_call_id`, `status`, `title` (when it changed), `diffs[]`, `diffs_replace` | `log` |
   | `acp.permission`  | `tool_call_id`, `title`, `decision`, `diffs[]`, `diffs_replace` | `log` |
   | `acp.turn_start`  | — (its `turn`): the agent was given a prompt               | `log` |
   | `acp.turn_end`    | `stop_reason`                                             | ends the turn (`chat_idle` counts from here) |
