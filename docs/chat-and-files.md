@@ -67,7 +67,8 @@ answers and the run records.
    A `text`-mode harness (the default input of a profile that names its own command) gets its task on stdin and then EOF: `claude -p` reads a
    non-terminal stdin to its end before it starts. Its messages never become `input` events. A
    message for a run that is still queued joins that run's task (reported as `input`; the task
-   is what the harness reads), and one sent while the run is executing is queued as the next run
+   is what the harness reads; one that resumes after a rollout reads no task, so the message
+   follows it as the next run, `resumed`), and one sent while the run is executing is queued as the next run
    (`resumed`, `resume_of` the running run): it starts when that run finishes and continues the
    session it reported. `POST /runs/{run}/input` on a text-mode sandbox is refused with 409.
 
