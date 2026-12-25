@@ -773,7 +773,7 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	// a command that is not claude gets $SANDBOX_MCP_CONFIG and decides on its own. The gateway
 	// decides what each call may do; this only tells the harness where the servers are.
 	mcpConfig := ""
-	if path, n, err := writeMCPConfig(os.Getenv("SANDBOX_MCP_SERVERS"), filepath.Join(os.Getenv("HOME"), ".sandbox-mcp.json")); err != nil {
+	if path, n, err := writeMCPConfig(runMCPServers(os.Getenv("SANDBOX_MCP_SERVERS"), run.ID), filepath.Join(os.Getenv("HOME"), ".sandbox-mcp.json")); err != nil {
 		fmt.Printf("agent-runner: mcp servers ignored: %v\n", err)
 	} else if n > 0 {
 		mcpConfig = path

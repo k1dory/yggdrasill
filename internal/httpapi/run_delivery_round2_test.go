@@ -27,9 +27,35 @@ type round2Store struct {
 	loseAck atomic.Int32 // that many committed batches answer with an error
 	putDown atomic.Bool  // PutIdempotent fails: the replica dies before the result is stored
 	sayDown atomic.Bool  // WithTenantLock fails: a message cannot be said
+	noting  gate         // before NoteKeyedSaid
+	saying  gate         // before WithTenantLock
+}
+
+// gate holds the next caller, once it is armed, until it is let through.
+type gate struct{ next atomic.Pointer[held] }
+
+type held struct{ here, pass chan struct{} }
+
+func (g *gate) arm() *held {
+	h := &held{here: make(chan struct{}), pass: make(chan struct{})}
+	g.next.Store(h)
+	return h
+}
+
+func (g *gate) wait() {
+	if h := g.next.Swap(nil); h != nil {
+		close(h.here)
+		<-h.pass
+	}
+}
+
+func (s *round2Store) NoteKeyedSaid(ctx context.Context, seed, said string) error {
+	s.noting.wait()
+	return s.Store.NoteKeyedSaid(ctx, seed, said)
 }
 
 func (s *round2Store) WithTenantLock(ctx context.Context, tenant string, fn func(context.Context) error) error {
+	s.saying.wait()
 	if s.sayDown.Load() {
 		return errors.New("fixture: store unavailable")
 	}

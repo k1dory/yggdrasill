@@ -560,8 +560,8 @@ func TestRound2TenantLockRefusesAnEndedContext(t *testing.T) {
 // Review round 2 of #32, findings 3 and 4: what a key's attempts did is recorded on its
 // reservation and lives exactly as long: a keyed sandbox's id is recorded in the insert's
 // transaction and survives the sandbox's deletion; a delivery note survives a renewal near the
-// end of the key's life and the cleanup that follows; both go with the reservation, and a
-// takeover by another body starts with neither.
+// end of the key's life and the cleanup that follows; both go with the reservation. A key with a
+// delivery stays with its body; a takeover by another body of one without starts with neither.
 func TestRound2KeyedResultsLiveAsLongAsTheReservation(t *testing.T) {
 	round2Contract(t, func(t *testing.T, s round2Store) {
 		ctx := context.Background()
@@ -599,16 +599,29 @@ func TestRound2KeyedResultsLiveAsLongAsTheReservation(t *testing.T) {
 		if err != nil || created != sb.ID || said != `{"run":"r"}` {
 			t.Fatalf("after renewal and cleanup: %q %q %v", created, said, err)
 		}
-		// Released and taken by another body: another request, nothing recorded.
+		// Released with its delivery: it stays with its body.
 		cur, _ := s.GetIdempotent(ctx, key)
 		if err := s.ReleaseIdempotent(ctx, key, cur.Token); err != nil {
 			t.Fatal(err)
 		}
-		other, reserved, err := s.ReserveIdempotent(ctx, key, "h2")
-		if err != nil || !reserved {
+		if _, reserved, err := s.ReserveIdempotent(ctx, key, "h2"); err != nil || reserved {
+			t.Fatalf("another body took a key with a delivery: %v", err)
+		}
+		// Released without one and taken by another body: another request, nothing recorded.
+		otherKey := "acme|POST /v1/sandboxes|other"
+		other, _, err := s.ReserveIdempotent(ctx, otherKey, "h")
+		if err != nil {
 			t.Fatal(err)
 		}
-		if created, said, err := s.KeyedResult(ctx, other.Seed); err != nil || created != "" || said != "" {
+		if err := s.CreateKeyedSandbox(ctx, round2Sandbox("sb_keyed_other"), other.Seed); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReleaseIdempotent(ctx, otherKey, other.Token); err != nil {
+			t.Fatal(err)
+		}
+		if other, reserved, err := s.ReserveIdempotent(ctx, otherKey, "h2"); err != nil || !reserved {
+			t.Fatal(err, reserved)
+		} else if created, said, err := s.KeyedResult(ctx, other.Seed); err != nil || created != "" || said != "" {
 			t.Fatalf("another body's reservation: %q %q %v", created, said, err)
 		}
 		// Expired with its reservation.
@@ -616,7 +629,7 @@ func TestRound2KeyedResultsLiveAsLongAsTheReservation(t *testing.T) {
 		if _, _, err := s.ReserveIdempotent(ctx, "acme|POST /v1/sandboxes|cleanup2", "x"); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := s.KeyedResult(ctx, other.Seed); !errors.Is(err, ErrNotFound) {
+		if _, _, err := s.KeyedResult(ctx, rec.Seed); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("after expiry: %v", err)
 		}
 	})
