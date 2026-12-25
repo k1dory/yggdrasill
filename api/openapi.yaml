@@ -59,7 +59,7 @@ info:
       `quota_exceeded`, `rate_limited`, `upstream_failed`, `timeout`, `invalid`, `internal`,
       `unavailable`, and for Git syncs, plans and rollbacks `invalid_plan`, `nothing_to_roll_back`,
       `unreachable`, `credential`, `stopped`; `preview_host_taken` when another sandbox holds the
-      preview host). A few errors carry the record they are about
+      preview host; `conversation_not_kept` when a deletion asks to keep what is not kept here). A few errors carry the record they are about
       (`sync`, `plan`, `rollback`, `apply`), never a 500. `request_id` also comes back as the `X-Request-Id`
       header and is in the server log; send your own `X-Request-Id` to correlate. A 500 says only
       `internal error (request …)`: what failed inside is in the server log under that id.
@@ -218,18 +218,24 @@ paths:
         204 means pod, volume and record are gone. If the cluster refuses, the answer is 502 and
         the record stays with `status: deleting` and the reason in `error`; the server retries on
         its sweep and a repeated DELETE retries at once. Runs and events are kept for accounting,
-        texts included, unless `conversation=delete`: then every chat of the sandbox is erased as by
-        `DELETE /v1/sandboxes/{id}/chats/{chat}`, also when the delete is finished by the server.
+        texts included with `conversation=keep`. With `conversation=delete` every chat of the sandbox
+        is erased as by `DELETE /v1/sandboxes/{id}/chats/{chat}`, also when the delete is finished by
+        the server. Without the parameter the server's setting `sandbox.deleted_conversations` holds
+        (`keep` unless configured), as it does for a sandbox that expires. Where that is `delete`,
+        only an administrator may ask for `keep`.
+
+        `conversation=delete` also works for a sandbox that is gone already: for the tenant it
+        belonged to and an administrator; anyone else gets 404. Repeating it is safe.
       parameters:
-        - { name: conversation, in: query, schema: { type: string, enum: [keep, delete], default: keep }, description: "`delete`: also erase what was said in the sandbox" }
+        - { name: conversation, in: query, schema: { type: string, enum: [keep, delete] }, description: "`delete`: also erase what was said in the sandbox. Absent: as the server is configured" }
       responses:
-        "202": { description: "Only with `conversation=delete`: the sandbox is gone, the server is still erasing its events" }
+        "202": { description: "The sandbox is gone, the server is still erasing what was said in it" }
         "204": { description: Deleted }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "403": { description: "The sandbox belongs to another tenant (`forbidden`), or conversations of deleted sandboxes are not kept here and only an administrator may keep one (`conversation_not_kept`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
@@ -3363,7 +3369,7 @@ components:
         error: { type: string, description: Human-readable message }
         code:
           type: string
-          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, runner_outdated, message_taken, message_failed, queue_full, version_mismatch, directory_not_empty, target_exists, not_a_repository, unsupported_repository, local_changes, diverged, other_branch, commit_not_found, no_upstream, repository_busy, run_active, filters_in_use]
+          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, conversation_not_kept, runner_outdated, message_taken, message_failed, queue_full, version_mismatch, directory_not_empty, target_exists, not_a_repository, unsupported_repository, local_changes, diverged, other_branch, commit_not_found, no_upstream, repository_busy, run_active, filters_in_use]
         request_id: { type: string }
         sync: { $ref: "#/components/schemas/GitSync", description: "Git check or sync errors: the record" }
         plan: { type: object, description: "invalid_plan of an apply: the plan with the problems per document" }

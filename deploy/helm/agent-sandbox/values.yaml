@@ -49,8 +49,11 @@ sandboxd:
     defaultIdleTimeout: 1h
     readyTimeout: 3m
     idleCheckEvery: 1m
-    eventRetention: 0s    # delete events older than this (at least 24h); 0s = never.
+    eventRetention: 0s    # delete events older than this (at least 24h); 0s = keep them for ever.
                           # Conversations of sandboxes that exist are kept; egress counts of the deleted days are gone.
+    deletedConversations: keep  # what was said in a sandbox that is deleted or expires: keep | delete.
+                          # delete holds for deletions from then on; sandboxes deleted before are not erased
+                          # by it (DELETE /v1/sandboxes/{id}?conversation=delete does that, one by one)
     partialText: true     # keep the text an agent is writing (messages/stream?partial=true): up to 4 database
                           # writes a second per run while an ACP agent writes; false = finished messages only
   # Workspace files and attachments. memoryMiB: what contents on their way may take in sandboxd at a

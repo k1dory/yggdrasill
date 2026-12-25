@@ -157,6 +157,7 @@ data:
       ready_timeout: {{ .Values.sandboxd.sandbox.readyTimeout }}
       idle_check_every: {{ .Values.sandboxd.sandbox.idleCheckEvery }}
       event_retention: {{ .Values.sandboxd.sandbox.eventRetention }}
+      deleted_conversations: {{ .Values.sandboxd.sandbox.deletedConversations }}
       partial_text: {{ .Values.sandboxd.sandbox.partialText }}
     files:
       {{- with .Values.sandboxd.files }}

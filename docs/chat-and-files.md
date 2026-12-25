@@ -145,7 +145,18 @@ when a message comes and when a run starts or ends, not with every line of outpu
 |---|---|
 | `DELETE /v1/sandboxes/{id}/chats/{chat}` | the chat and what was said in it; `main` is refused (400) |
 | `DELETE /v1/sandboxes/{id}/chats/{chat}/messages` | what was said; the chat stays (the form for `main`) and its next message starts a new agent session |
-| `DELETE /v1/sandboxes/{id}?conversation=delete` | the sandbox and every conversation of it; without the parameter runs and events stay, as before |
+| `DELETE /v1/sandboxes/{id}?conversation=delete` | the sandbox and every conversation of it, also when the sandbox is gone already (its tenant or an administrator; 404 for anyone else) |
+| `DELETE /v1/sandboxes/{id}?conversation=keep` | the sandbox; its runs and events stay, texts included |
+| `DELETE /v1/sandboxes/{id}` | the sandbox; its conversations as `sandbox.deleted_conversations` says |
+
+`sandbox.deleted_conversations` (`deletedConversations` in the chart) is `keep` by default. With `delete`
+a sandbox that is deleted or expires (`ttl`) takes its conversations with it, and `conversation=keep` is
+an administrator's: 403 `conversation_not_kept` for anyone else. **It holds for deletions that begin
+from then on.** What sandboxes deleted before have left stays until it is deleted by id with
+`conversation=delete`; turning the setting on erases nothing by itself.
+
+`sandbox.event_retention` does not replace it: 0s keeps events for ever, and a time limit deletes the
+old events of deleted sandboxes, but not the tasks of their runs.
 
 204: all of it is erased. 202: it is no longer shown under the chat, and the server is still erasing
 its events, in batches; it goes on after a restart. Repeating a call is safe. While a run of the chat is queued or running the answer is
@@ -153,10 +164,10 @@ its events, in batches; it goes on after a restart. Repeating a call is safe. Wh
 deletion (409 for the deletion) or refused (404), or, when the chat was only emptied, the first of
 the new conversation.
 
-**Erased:** tasks, messages (those the agent has not taken included), output, tool calls, requests and
+**Erased:** tasks, the instructions and permissions of messages, messages (those the agent has not taken included), output, tool calls, requests and
 replies, drafts, the session id (kept, for the sandbox's runner alone, until the session is erased
 from the volume, see below), the chat's title, and the copies in the stored answers of requests
-with an `Idempotency-Key` (a retry still gets its answer, without the text).
+with an `Idempotency-Key` (a retry still gets its answer, without the text and the names of files).
 
 **Kept:** the run without its text: usage, cost, model, times, status, `erased_at`. `GET /v1/usage`
 answers as before: gateway decisions stay as rows without their data, and so do the sandbox's status
@@ -198,7 +209,7 @@ Only by the exact session id, only in the agent's home, and never through a symb
   characters of a task.
 - Copies of the database (backups, WAL) until they expire, and what clients already received.
 - For at most a day, hashes of keyed requests and of output batches.
-- Conversations of a sandbox that is already deleted without `conversation=delete`.
+- Conversations of a sandbox deleted while they were kept, until they are deleted by its id.
 
 **Upgrade.** Delete conversations once every replica of the control plane runs this release. The
 database keeps an older one from storing text for a deleted conversation, but such a replica still
