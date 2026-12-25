@@ -132,6 +132,13 @@ every chat, each turn with its `chat_id` (absent for `main`).
 - **Upgrade.** Open chats once every replica of the control plane runs this release: an older one
   refuses `chat` and takes every run for one conversation. Runners of older releases work as they are.
 
+`GET /v1/chats?owner=&limit=&cursor=` lists the chats of every sandbox of the tenant (of the owner), the
+latest activity first, in pages (`next_cursor`). Each entry has its `state`: `working`,
+`waiting_person` (the agent asked something: `pending_request`), `queued`, `error` or `idle`, with
+`last_run`, `last_activity` and the number of `waiting` messages. The list is read from the database: it
+wakes nothing, and a chat whose sandbox lost its pod is `error`, not `working`. `last_activity` moves
+when a message comes and when a run starts or ends, not with every line of output.
+
 ### Deleting a conversation
 
 | Call | Effect |

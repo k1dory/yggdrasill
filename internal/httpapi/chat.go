@@ -31,6 +31,7 @@ import (
 //	GET  /v1/sandboxes/{id}/models            the models a message or a run may ask for
 //	POST /v1/sandboxes/{id}/chats             open another conversation (messages, runs: chat)
 //	GET  /v1/sandboxes/{id}/chats             the conversations, the main one first
+//	GET  /v1/chats                            those of every sandbox, the latest activity first
 //	PATCH /v1/sandboxes/{id}/chats/{chat}     rename one
 //	DELETE /v1/sandboxes/{id}/chats/{chat}    delete one and what was said in it
 //	DELETE /v1/sandboxes/{id}/chats/{chat}/messages  delete what was said, keep the chat (also main)
@@ -49,6 +50,7 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /v1/sandboxes/{id}/models", p.auth(p.listModels))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/chats", p.auth(p.idempotent(p.createChat)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/chats", p.auth(p.listChats))
+	mux.HandleFunc("GET /v1/chats", p.auth(p.chatList))
 	mux.HandleFunc("PATCH /v1/sandboxes/{id}/chats/{chat}", p.auth(p.renameChat))
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}/chats/{chat}", p.auth(p.eraseChat(true)))
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}/chats/{chat}/messages", p.auth(p.eraseChat(false)))
