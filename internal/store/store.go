@@ -372,6 +372,8 @@ type Store interface {
 	// egress request and must never make another writer's update fail.
 	TouchSandbox(ctx context.Context, id string, at time.Time) error
 	DeleteSandbox(ctx context.Context, id string) error
+	// SandboxByPreviewHost is the sandbox whose preview has the host. ErrNotFound also when the
+	// preview's port is a private service's: whatever the order of the two requests, it is not shown.
 	SandboxByPreviewHost(ctx context.Context, host string) (*model.Sandbox, error)
 
 	// WithTenantLock runs fn while holding a lock shared by every replica for that tenant,

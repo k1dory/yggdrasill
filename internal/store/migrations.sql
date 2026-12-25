@@ -753,6 +753,9 @@ INSERT INTO chat_activity (sandbox_id, chat_id, tenant, owner, last_activity, la
                FROM runs GROUP BY sandbox_id, chat_id) r USING (sandbox_id, chat_id)
     ON CONFLICT DO NOTHING;
 
+-- step 25: services no preview shows
+ALTER TABLE services ADD COLUMN IF NOT EXISTS private boolean NOT NULL DEFAULT false;
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

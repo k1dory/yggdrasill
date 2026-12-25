@@ -124,6 +124,10 @@ func init() {
 	}
 	attempts["DELETE /v1/sandboxes/{id}/chats/{chat}"] = []attempt{{"/v1/sandboxes/{sb}/chats/main", nil, 403}}
 	attempts["DELETE /v1/sandboxes/{id}/chats/{chat}/messages"] = []attempt{{"/v1/sandboxes/{sb}/chats/main/messages", nil, 403}}
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		attempts[method+" /v1/sandboxes/{id}/services/{name}/proxy/{path...}"] = []attempt{{"/v1/sandboxes/{sb}/services/web/proxy/x", nil, 403}, {"/v1/sandboxes/{own}/services/web/proxy/x", nil, 404}}
+	}
+	attempts["GET /v1/sandboxes/{id}/ports"] = []attempt{{"/v1/sandboxes/{sb}/ports", nil, 403}}
 	attempts["DELETE /v1/sandboxes/{id}/files"] = []attempt{{"/v1/sandboxes/{sb}/files?path=a", nil, 403}}
 	attempts["POST /v1/sandboxes/{id}/files/move"] = []attempt{{"/v1/sandboxes/{sb}/files/move", `{"from":"a","to":"b"}`, 403}}
 	for _, what := range []string{"status", "commits", "history?path=a", "content?path=a&rev=0123456", "diff"} {

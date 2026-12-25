@@ -526,7 +526,7 @@ var ConversationEvents = []string{EventRunQueued, EventInput, EventRunOutput, Ev
 // asks the running pod to perform in its workspace. Paths are relative to /workspace.
 type FSRequest struct {
 	ID    string `json:"id"`
-	Op    string `json:"op"` // list | read | write | put | delete | move | git
+	Op    string `json:"op"` // list | read | write | put | delete | move | git | ports
 	Path  string `json:"path"`
 	Depth int    `json:"depth,omitempty"` // list: levels below Path to include (1 = Path's entries)
 	Blob  string `json:"blob,omitempty"`  // write: the blob holding the content to write
@@ -571,6 +571,7 @@ type FSResult struct {
 	Mode        string    `json:"mode,omitempty"`         // read, write, put: the file's permissions now, octal
 	Version     *string   `json:"version,omitempty"`      // read, write, put, move: the file's version now; with FSMismatch the current one ("": no file)
 	Code        string    `json:"code,omitempty"`         // why it was not done, when that has a code (FSNotFound…)
+	Ports       []Port    `json:"ports,omitempty"`        // ports
 }
 
 // File operations.

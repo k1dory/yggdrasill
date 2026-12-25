@@ -19,7 +19,7 @@ func TestSchemasNameTheFieldsOfTheirStructs(t *testing.T) {
 		"Sandbox": model.Sandbox{}, "Run": model.Run{}, "Launch": model.Launch{}, "Event": model.Event{},
 		"Message": model.Message{}, "SentMessage": model.SentMessage{}, "Chat": model.Chat{}, "ChatState": model.ChatState{}, "ChatPage": ChatPage{}, "MessagePartial": model.MessagePartial{}, "Usage": model.Usage{}, "Egress": model.Egress{}, "Apply": model.Apply{},
 		"CatalogItem": model.CatalogItem{}, "Source": model.Source{}, "GitSync": model.GitSync{}, "GitHook": model.GitHook{},
-		"FSRequest": model.FSRequest{}, "FSResult": model.FSResult{}, "FSEntry": model.FSEntry{},
+		"FSRequest": model.FSRequest{}, "FSResult": model.FSResult{}, "Service": model.Service{}, "Port": model.Port{}, "FSEntry": model.FSEntry{},
 		"APIKey": model.APIKey{}, "Credential": model.Credential{}, "OAuthCredential": model.OAuthCredential{},
 		"Error": ErrorBody{},
 	} {

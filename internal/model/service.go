@@ -19,6 +19,7 @@ type Service struct {
 	Command   string       `json:"command"`
 	Workdir   string       `json:"workdir"` // relative to the workspace, "." its root
 	Port      int          `json:"port"`
+	Private   bool         `json:"private"` // no preview shows it
 	State     ServiceState `json:"state"`
 	Error     string       `json:"error,omitempty"`
 	Restarts  int          `json:"restarts"`

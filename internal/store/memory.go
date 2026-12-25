@@ -443,7 +443,7 @@ func (m *Memory) SandboxByPreviewHost(_ context.Context, host string) (*model.Sa
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sandboxes {
-		if s.Preview != nil && s.Preview.Host == host {
+		if s.Preview != nil && s.Preview.Host == host && !m.privatePortLocked(s.ID, s.Preview.Port) {
 			return cloneSandbox(s), nil
 		}
 	}

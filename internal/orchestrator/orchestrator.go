@@ -1722,6 +1722,9 @@ func (o *Orchestrator) SetPreview(ctx context.Context, id string, port int, acce
 	default:
 		return nil, fmt.Errorf("%w: access must be link, sso or members", ErrBadRequest)
 	}
+	if err := o.mayPreview(ctx, id, port); err != nil {
+		return nil, err
+	}
 	return o.mutate(ctx, id, func(sb *model.Sandbox) error {
 		// Closing the preview or changing who may see it revokes every sign-in issued so far.
 		if sb.Preview != nil && (port == 0 || sb.Preview.Access != access) {

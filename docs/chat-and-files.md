@@ -813,6 +813,16 @@ also after a sleep) and starts it again when it ends.
 - **Sleep.** Declaring a service wakes no sandbox and a running one keeps none awake: in a sandbox
   with services a request that leaves it counts as activity only during a run. Visits to the preview
   count as before.
+- **Private.** `"private": true` keeps the service from any preview: opening one on its port, or making
+  the service of an open preview private, is refused (409 `service_private`), and the preview looks at
+  the flag with every request. It is reached with `/v1/sandboxes/{id}/services/{name}/proxy/{path}`, by
+  the API's callers only, as any other service is. The service gets neither the caller's `Authorization`
+  nor cookies; its answers carry `X-Service-Response: 1`, the API's own errors do not. A sandbox that does
+  not run is 409 `sandbox_not_running`, a silent port 502 `service_not_listening`. Use `private` when
+  every replica of the control plane is of a release that has it: an older one does not know the flag
+  and would show the port.
+- **Ports.** `GET /v1/sandboxes/{id}/ports` lists what listens in the running sandbox, declared or not:
+  `port`, `address`, `public` (beyond loopback) and the `service` it is of.
 - **Rights.** A service has the uid, the network policy and the environment of the agent's processes,
   without the variables that configure the runner and the harness. Because the uid is the same, the
   agent can stop a service or change the code it runs; it cannot make a process of its own pass for

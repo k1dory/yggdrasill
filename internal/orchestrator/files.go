@@ -59,7 +59,7 @@ func (o *Orchestrator) FS(ctx context.Context, sandboxID string, req model.FSReq
 	req.Path = p
 	written := "" // the path that holds another file afterwards
 	switch req.Op {
-	case model.FSList, model.FSRead:
+	case model.FSList, model.FSRead, model.FSPorts:
 	case model.FSWrite, model.FSPut:
 		written = req.Path
 	case model.FSGit:

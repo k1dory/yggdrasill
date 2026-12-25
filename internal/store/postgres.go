@@ -511,7 +511,8 @@ func (p *Postgres) GetSandbox(ctx context.Context, id string) (*model.Sandbox, e
 }
 
 func (p *Postgres) SandboxByPreviewHost(ctx context.Context, host string) (*model.Sandbox, error) {
-	return scanSandbox(p.pool.QueryRow(ctx, `SELECT `+sandboxCols+` FROM sandboxes WHERE preview_host=$1`, host))
+	return scanSandbox(p.pool.QueryRow(ctx, `SELECT `+sandboxCols+` FROM sandboxes WHERE preview_host=$1
+		AND NOT EXISTS (SELECT 1 FROM services v WHERE v.sandbox_id=sandboxes.id AND v.port=sandboxes.preview_port AND v.private)`, host))
 }
 
 func (p *Postgres) ListSandboxes(ctx context.Context) ([]*model.Sandbox, error) {
