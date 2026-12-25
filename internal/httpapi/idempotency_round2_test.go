@@ -118,11 +118,11 @@ func (s *idemFaultStore) CreateRun(ctx context.Context, r *model.Run) error {
 	return err
 }
 
-func (s *idemFaultStore) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event) error {
+func (s *idemFaultStore) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event, said *store.KeyedSaid) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := s.Memory.CreateKeyedRun(ctx, r, e)
+	err := s.Memory.CreateKeyedRun(ctx, r, e, said)
 	if err == nil {
 		s.afterRun.run()
 	}

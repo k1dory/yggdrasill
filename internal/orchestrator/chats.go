@@ -29,6 +29,8 @@ type To struct {
 	Settings *model.TurnSettings
 	// Files are the attachments written for the message: a repeated keyed request answers with them.
 	Files []string
+	// Client is the client's label of the message: shown with it, not given to the agent.
+	Client map[string]string
 }
 
 // ChatKey is chat as runs and events keep it ("" for the main one); store.ErrNotFound when the

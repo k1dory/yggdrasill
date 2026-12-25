@@ -108,6 +108,7 @@ func (c *client) doHeader(ctx context.Context, method, path string, body []byte,
 	if strings.HasPrefix(path, "/agent/runs/next") {
 		req.Header.Set("X-Runner-Can", "switch-model")
 		req.Header.Add("X-Runner-Can", "turn-settings")
+		req.Header.Add("X-Runner-Can", "recall-input")
 		if c.erased.Load() {
 			req.Header.Add("X-Runner-Can", "erase-files")
 		}
@@ -1181,6 +1182,8 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 	defer w.Close()
 	var after int64
 	taken := c.inputLog(runID)
+	var recalls sync.WaitGroup // answered before the run's result
+	defer recalls.Wait()
 	queued := false // another run waits for this one to end
 	// Once the conversation is closed (run.close, the idle period) the input is closed, and what
 	// waits on a person is given up (promptQueue.Close); polling goes on for a cancel until the
@@ -1244,6 +1247,10 @@ func forwardInput(ctx context.Context, c *client, runID string, w inputSink, can
 				return
 			case model.EventRunClose:
 				closeInput("conversation closed by the control plane")
+				continue
+			case model.EventRecall:
+				// Not waited for here: the agent may be deciding on the message, and a cancel must get through.
+				recalls.Go(func() { c.recall(ctx, runID, taken, e.Data) })
 				continue
 			}
 			if closed {

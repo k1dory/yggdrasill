@@ -212,7 +212,7 @@ const uploadMode = "0600"
 // notSaid: the refusal of a message that was certainly not delivered. After any other error it may
 // have been, and the agent may be looking for its files.
 func notSaid(err error) bool {
-	for _, e := range []error{orchestrator.ErrBadRequest, orchestrator.ErrForbidden, orchestrator.ErrQuota, orchestrator.ErrConflict, store.ErrNotFound} {
+	for _, e := range []error{orchestrator.ErrBadRequest, orchestrator.ErrForbidden, orchestrator.ErrQuota, orchestrator.ErrQueueFull, orchestrator.ErrConflict, store.ErrNotFound} {
 		if errors.Is(err, e) {
 			return true
 		}

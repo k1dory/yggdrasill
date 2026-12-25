@@ -116,10 +116,11 @@ func (o *Orchestrator) keyedRunWaits(ctx context.Context, run *model.Run) (bool,
 
 // insertRun records a queued run and its run.queued event. A keyed request's run (the one
 // named from its seed) and its event are one store write (CreateKeyedRun): an attempt that
-// finds the run later finds the user turn the conversation shows for it too.
-func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run) error {
-	e := model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunQueued, Data: r.ResumeOf}
-	if seed := keyedSeed(ctx); seed == "" || r.ID != KeyedID(seed, "run") {
+// finds the run later finds the user turn the conversation shows for it too. So are the run and
+// the message msg it starts with.
+func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run, msg *model.SentMessage, files []string) error {
+	e := model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunQueued, Data: r.ResumeOf, Message: msg}
+	if seed := keyedSeed(ctx); msg == nil && (seed == "" || r.ID != KeyedID(seed, "run")) {
 		if err := o.Store.CreateRun(ctx, r); err != nil {
 			return err
 		}
@@ -127,7 +128,7 @@ func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run) error {
 		return nil
 	}
 	e.Tenant, e.Slug = r.Tenant, r.Slug
-	if err := o.Store.CreateKeyedRun(ctx, r, &e); err != nil {
+	if err := o.Store.CreateKeyedRun(ctx, r, &e, saidNew(ctx, r, files)); err != nil {
 		return err
 	}
 	if o.Hub != nil && !o.ListenerPublishes {
@@ -138,10 +139,10 @@ func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run) error {
 
 // A keyed message's delivery is recorded on its reservation (store.KeyedResults), so every
 // attempt of the request delivers it once: as input to a run in progress, joined to a queued
-// task, or as a new run. The note is checked under Say's sandbox lock before a delivery. For a
-// message that joins an existing run it is written in the delivery's transaction (saidWith): nothing
-// else would tell a retry of it. A new run is found by its keyed id, so its note may follow it
-// (recordSaid) and be missing. It lives as long as the reservation does.
+// task, or as a new run. The note is checked under Say's sandbox lock before a delivery. For every
+// message it is written in the delivery's transaction, with the message itself (saidWith, saidNew).
+// A run queued by a replica of an older release may have none: it is found by its keyed id. While
+// the reservation has a delivery it takes no other request body. The note lives as long as it does.
 type saidRecord struct {
 	Run   string   `json:"run"` // "": not delivered yet, only Files are known
 	How   string   `json:"how"`
@@ -209,10 +210,7 @@ func (o *Orchestrator) keyedSaid(ctx context.Context, sandboxID string) (run *mo
 		if err != nil {
 			return nil, "", false, false, err
 		}
-		how = DeliveredNew
-		if run.ResumeOf != "" {
-			how = DeliveredResumed
-		}
+		how = startedAs(run)
 	}
 	waits, err := o.keyedRunWaits(ctx, run)
 	if err != nil {
@@ -232,19 +230,21 @@ func saidWith(ctx context.Context, runID string, files []string) *store.KeyedSai
 	return &store.KeyedSaid{Seed: seed, Note: string(b)}
 }
 
-// recordSaid notes the new run a keyed message became. On a context of its own: the delivery has
-// happened, and a client that hangs up now must not leave its retry to deliver it again.
-func (o *Orchestrator) recordSaid(ctx context.Context, sandboxID string, run *model.Run, how string, files []string) {
+// saidNew is saidWith for the run r a keyed request starts.
+func saidNew(ctx context.Context, r *model.Run, files []string) *store.KeyedSaid {
 	seed := keyedSeed(ctx)
 	if seed == "" {
-		return
+		return nil
 	}
-	ctx, cancel := detached(ctx)
-	defer cancel()
-	b, _ := json.Marshal(saidRecord{Run: run.ID, How: how, Files: files})
-	if err := o.Store.NoteKeyedSaid(ctx, seed, string(b)); err != nil {
-		o.Log.Error("record keyed message delivery", "component", "idempotency", "kind", "keyed_delivery", "sandbox_id", sandboxID, "run_id", run.ID, "err", err)
+	b, _ := json.Marshal(saidRecord{Run: r.ID, How: startedAs(r), Files: files})
+	return &store.KeyedSaid{Seed: seed, Note: string(b)}
+}
+
+func startedAs(r *model.Run) string {
+	if r.ResumeOf != "" {
+		return DeliveredResumed
 	}
+	return DeliveredNew
 }
 
 // detachedTimeout bounds what a keyed request finishes after its client may have gone.

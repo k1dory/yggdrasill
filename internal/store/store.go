@@ -429,7 +429,8 @@ type Store interface {
 	// AppendQueuedTask adds text to the task of a run that is still queued and returns the run;
 	// ErrConflict once it has been claimed (the harness may already have read its task).
 	// said, when not nil, is recorded in the same transaction (see KeyedSaid).
-	AppendQueuedTask(ctx context.Context, runID, text string, said *KeyedSaid) (*model.Run, error)
+	// msg, when not nil, is the message the text is, stored with it.
+	AppendQueuedTask(ctx context.Context, runID, text string, said *KeyedSaid, msg *model.SentMessage) (*model.Run, error)
 
 	// AppendEvent stores e and sets its ID. Ids grow in commit order: an event is visible to
 	// readers only after every event with a smaller id is, so a reader that pages by id
@@ -511,6 +512,8 @@ type RunStamp struct {
 	SwitchesModel bool
 	// TakesSettings: the runner runs the run with its Settings; without it such a run is not claimed.
 	TakesSettings bool
+	// RecallsInput: the runner gives back a message its agent has not got (Messages.RecallMessage).
+	RecallsInput bool
 }
 
 // IdempotencyTTL is how long a stored response is replayed.
@@ -671,5 +674,6 @@ type KeyedResults interface {
 	// CreateKeyedRun is CreateRun and AppendEvent of e (the run's run.queued) in one
 	// transaction: a keyed run an attempt finds always has the event the conversation's user
 	// turn is read from, whatever became of the attempt that queued it. e.ID is set.
-	CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event) error
+	// said is recorded with them (KeyedSaid).
+	CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event, said *KeyedSaid) error
 }

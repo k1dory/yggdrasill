@@ -738,7 +738,7 @@ func (p *Postgres) ListRuns(ctx context.Context, sandboxID string) ([]*model.Run
 	return p.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE sandbox_id=$1 ORDER BY created_at`, sandboxID)
 }
 
-func (p *Postgres) AppendQueuedTask(ctx context.Context, runID, text string, said *KeyedSaid) (r *model.Run, err error) {
+func (p *Postgres) AppendQueuedTask(ctx context.Context, runID, text string, said *KeyedSaid, msg *model.SentMessage) (r *model.Run, err error) {
 	err = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		if err := noteSaidTx(ctx, tx, said, ""); err != nil {
 			return err
@@ -747,7 +747,10 @@ func (p *Postgres) AppendQueuedTask(ctx context.Context, runID, text string, sai
 		// run, nothing is appended.
 		r, err = scanRun(tx.QueryRow(ctx, `UPDATE runs SET task = task || $2 WHERE id=$1 AND status=$3
 			RETURNING `+runCols, runID, text, model.RunQueued))
-		return err
+		if err != nil || msg == nil {
+			return err
+		}
+		return insertMessageTx(ctx, tx, msg, runID, 0, 0)
 	})
 	if errors.Is(err, ErrNotFound) {
 		if _, gerr := p.GetRun(ctx, runID); gerr != nil {
@@ -770,9 +773,9 @@ func (p *Postgres) ClaimRun(ctx context.Context, runID string, startedAt time.Ti
 	r, err := scanRun(p.pool.QueryRow(ctx, `UPDATE runs SET status=$3, started_at=$4,
 		session = CASE WHEN session = '' THEN $5 ELSE session END,
 		agent_version=$6, agent_ref=$7, agent_revision=$8, environment_ref=$9, environment_revision=$10,
-		attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$12, takes_settings=$13
+		attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$12, takes_settings=$13, recalls_input=$14
 		WHERE id=$1 AND status=$2 RETURNING `+runCols, runID, model.RunQueued, model.RunRunning, startedAt, session,
-		stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, stamp.SwitchesModel, stamp.TakesSettings))
+		stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, stamp.SwitchesModel, stamp.TakesSettings, stamp.RecallsInput))
 	if errors.Is(err, ErrNotFound) {
 		if _, gerr := p.GetRun(ctx, runID); gerr != nil {
 			return nil, gerr
@@ -963,13 +966,15 @@ func (p *Postgres) ReserveIdempotent(ctx context.Context, key, bodyHash string) 
 		if !errors.Is(err, ErrNotFound) {
 			return nil, false, err
 		}
-		// Released (no owner): any body takes it, keeping the seed only for the same body.
+		// Released (no owner): any body takes it, keeping the seed only for the same body; once it has
+		// delivered (said), only the same one.
 		// Abandoned (owned, stale): only the same body, seed kept. Legacy (no seed): never.
 		rec, err = scanIdem(p.pool.QueryRow(ctx, `UPDATE idempotency SET generation = generation + 1, created_at = now(), token = $4,
 				seed = CASE WHEN body_hash = $2 THEN seed ELSE $3 END,
 				created = CASE WHEN body_hash = $2 THEN created ELSE '' END,
 				said = CASE WHEN body_hash = $2 THEN said ELSE '' END, body_hash = $2
-			WHERE key=$1 AND status=0 AND seed <> '' AND (token = '' OR body_hash=$2 AND created_at < now() - $5::interval)
+			WHERE key=$1 AND status=0 AND seed <> ''
+				AND (token = '' AND (body_hash=$2 OR COALESCE(NULLIF(said, '')::jsonb->>'run', '') = '') OR body_hash=$2 AND created_at < now() - $5::interval)
 			RETURNING `+idemCols, key, bodyHash, NewIdempotencySeed(), NewIdempotencySeed(), IdempotencyStale.String()))
 		if err == nil {
 			return rec, true, nil
@@ -2153,6 +2158,11 @@ func insertEventsTx(ctx context.Context, tx pgx.Tx, tenant, slug string, evs []*
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return err
 	}
+	for _, e := range evs {
+		if err := insertEventMessageTx(ctx, tx, e); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `SELECT pg_notify('`+eventsChannel+`', $1)`, strconv.FormatInt(evs[len(evs)-1].ID, 10))
 	return err
 }
@@ -2327,6 +2337,9 @@ func (p *Postgres) SettleRunWithEvents(ctx context.Context, s Settle) (*model.Ru
 				return fmt.Errorf("queue the run after %s: %v", s.RunID, err)
 			}
 		}
+		if err := settleMessagesTx(ctx, tx, &s); err != nil {
+			return err
+		}
 		if err := insertEventsTx(ctx, tx, r.Tenant, r.Slug, s.Events); err != nil {
 			return err
 		}
@@ -2410,9 +2423,9 @@ func (p *Postgres) ClaimRunFor(ctx context.Context, sandboxID, runID string, sta
 		r, err := scanRun(tx.QueryRow(ctx, `UPDATE runs SET status=$3, started_at=$4,
 			session = CASE WHEN session = '' THEN $5 ELSE session END,
 			agent_version=$6, agent_ref=$7, agent_revision=$8, environment_ref=$9, environment_revision=$10,
-			attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$13, takes_settings=$14
+			attempt=attempt+1, claimed_by=$11, claim_acked=false, switches_model=$13, takes_settings=$14, recalls_input=$15
 			WHERE id=$1 AND sandbox_id=$12 AND status=$2 RETURNING `+runCols, runID, model.RunQueued, model.RunRunning, startedAt, session,
-			stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, sandboxID, stamp.SwitchesModel, stamp.TakesSettings))
+			stamp.AgentVersion, stamp.AgentRef, stamp.AgentRevision, stamp.EnvironmentRef, stamp.EnvironmentRevision, stamp.Owner, sandboxID, stamp.SwitchesModel, stamp.TakesSettings, stamp.RecallsInput))
 		if errors.Is(err, ErrNotFound) {
 			return errNoRunMatch
 		}
@@ -2593,8 +2606,11 @@ func (p *Postgres) NoteKeyedSaid(ctx context.Context, seed, said string) error {
 	})
 }
 
-func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event) error {
+func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event, said *KeyedSaid) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := noteSaidTx(ctx, tx, said, r.ID); err != nil {
+			return err
+		}
 		if err := createRunIn(ctx, tx, r); err != nil {
 			return err
 		}
@@ -2612,7 +2628,10 @@ func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Ev
 				INSERT INTO events (sandbox_id, tenant, slug, run_id, type, data, at, model) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id)
 			SELECT id FROM ins, pg_notify('`+eventsChannel+`', id::text)`,
 			e.SandboxID, e.Tenant, e.Slug, e.RunID, e.Type, e.Data, e.At, e.Model).QueryRow(func(row pgx.Row) error { return row.Scan(&e.ID) })
-		return tx.SendBatch(ctx, b).Close()
+		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+			return err
+		}
+		return insertEventMessageTx(ctx, tx, e)
 	})
 }
 

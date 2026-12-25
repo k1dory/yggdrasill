@@ -66,6 +66,7 @@ type Runner struct {
 	Owner         string
 	SwitchesModel bool // it puts the agent on the model a run or a message asks for
 	TakesSettings bool // it runs a run with its settings (model.TurnSettings)
+	RecallsInput  bool // it gives back a message its agent has not got
 	ErasesFiles   bool // it erases what AgentErasures names, and nothing of that has just failed
 }
 

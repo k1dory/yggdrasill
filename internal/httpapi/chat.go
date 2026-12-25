@@ -24,6 +24,8 @@ import (
 //	POST /v1/sandboxes/{id}/messages          send the next message (JSON or multipart with files)
 //	GET  /v1/sandboxes/{id}/messages          the conversation after ?after (one page)
 //	GET  /v1/sandboxes/{id}/messages/stream   the conversation as SSE: replay, then live
+//	GET  /v1/sandboxes/{id}/messages/{message_id}     what became of a message
+//	DELETE /v1/sandboxes/{id}/messages/{message_id}   cancel it before the agent gets it
 //	POST /v1/sandboxes/{id}/messages/close    end the open conversation (the run finishes)
 //	POST /v1/sandboxes/{id}/requests/{rid}    answer what the agent asks (a permission, a question)
 //	GET  /v1/sandboxes/{id}/models            the models a message or a run may ask for
@@ -41,6 +43,8 @@ func (p *Platform) chatRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/messages", p.auth(removeForm(p.idempotentUpload(p.sendMessage))))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/messages", p.auth(p.listMessages))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/messages/stream", p.auth(p.streamMessages))
+	mux.HandleFunc("GET /v1/sandboxes/{id}/messages/{message_id}", p.auth(p.getMessage))
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/messages/{message_id}", p.auth(p.cancelMessage))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/messages/close", p.auth(p.closeConversation))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/models", p.auth(p.listModels))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/chats", p.auth(p.idempotent(p.createChat)))
@@ -69,6 +73,8 @@ type MessageRequest struct {
 	Chat string `json:"chat,omitempty"`
 	// Instructions and Permissions hold for the run that carries the message.
 	model.TurnSettings
+	// Client is the client's own label: returned with the message, never given to the agent.
+	Client map[string]string `json:"client,omitempty"`
 }
 
 // MessageResponse says which run carries the message and how it got there.
@@ -76,6 +82,8 @@ type MessageResponse struct {
 	Run      *model.Run `json:"run"`
 	Delivery string     `json:"delivery"` // input | resumed | new
 	Files    []string   `json:"files,omitempty"`
+	// MessageID names the message in the conversation, GET and DELETE .../messages/{message_id}.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 var uploadNameRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -120,8 +128,15 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if v := r.FormValue("client"); v != "" && json.Unmarshal([]byte(v), &req.Client) != nil {
+			writeErr(w, http.StatusBadRequest, errors.New("client: want a JSON object of strings"))
+			return
+		}
 		// Before anything is written to the workspace.
 		err := p.Orch.CheckModel(r.Context(), sb, req.Model)
+		if err == nil {
+			err = orchestrator.CheckClient(req.Client)
+		}
 		if err == nil {
 			err = p.Orch.CheckSettings(sb, &req.TurnSettings)
 		}
@@ -170,7 +185,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Under an Idempotency-Key, Say delivers the message once for every attempt: a later one
 	// gets the earlier one's delivery (see Orchestrator.Say).
-	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model, Settings: &req.TurnSettings, Files: uploaded})
+	run, delivery, message, err := p.Orch.Send(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model, Settings: &req.TurnSettings, Files: uploaded, Client: req.Client})
 	if err != nil {
 		if run == nil && notSaid(err) {
 			p.removeUploads(r, sb, written)
@@ -182,7 +197,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 		writeOrchErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, MessageResponse{Run: run, Delivery: delivery, Files: written.paths})
+	writeJSON(w, http.StatusAccepted, MessageResponse{Run: run, Delivery: delivery, Files: written.paths, MessageID: message})
 }
 
 func (p *Platform) listModels(w http.ResponseWriter, r *http.Request) {

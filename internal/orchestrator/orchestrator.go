@@ -1083,6 +1083,11 @@ func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.
 // is left to the caller: it takes the tenant lock, so it must happen outside any other lock
 // the caller holds (locks are a bounded resource shared by every replica).
 func (o *Orchestrator) enqueue(ctx context.Context, sandboxID string, r *model.Run) (*model.Run, bool, error) {
+	return o.enqueueMessage(ctx, sandboxID, nil, nil, r)
+}
+
+// enqueueMessage is enqueue of the run msg starts.
+func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg *model.SentMessage, files []string, r *model.Run) (*model.Run, bool, error) {
 	if strings.TrimSpace(r.Task) == "" {
 		return nil, false, fmt.Errorf("%w: task is required", ErrBadRequest)
 	}
@@ -1095,7 +1100,7 @@ func (o *Orchestrator) enqueue(ctx context.Context, sandboxID string, r *model.R
 	}
 	r.ID, r.SandboxID, r.Tenant, r.Slug = idFor(ctx, "run"), sandboxID, sb.Tenant, sb.Slug
 	r.Status, r.CreatedAt = model.RunQueued, time.Now()
-	if err := o.insertRun(ctx, r); err != nil {
+	if err := o.insertRun(ctx, r, msg, files); err != nil {
 		return nil, false, err
 	}
 	o.Touch(ctx, sandboxID)
@@ -1119,12 +1124,12 @@ func (o *Orchestrator) Input(ctx context.Context, sandboxID, runID, text string)
 		if err := o.givesWay(ctx, sandboxID, runID); err != nil {
 			return err
 		}
-		return o.input(ctx, sandboxID, runID, text, nil, nil)
+		return o.input(ctx, sandboxID, runID, text, nil, nil, nil)
 	})
 }
 
 // input is Input under conversationLock. said: recorded with the message (store.KeyedSaid).
-func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string, requested *string, said *store.KeyedSaid) error {
+func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string, requested *string, said *store.KeyedSaid, msg *model.SentMessage) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: text is required", ErrBadRequest)
 	}
@@ -1148,7 +1153,7 @@ func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string,
 	}
 	o.Touch(ctx, sandboxID)
 	// Only while the run takes messages: a stop or a cancel settles it without conversationLock.
-	e := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text, Model: r.RequestedModel}
+	e := &model.Event{SandboxID: sandboxID, RunID: runID, Type: model.EventInput, Data: text, Model: r.RequestedModel, Message: msg}
 	if requested != nil {
 		e.Model = *requested
 	} else if _, err := o.requestedModel(ctx, sb, e.Model); err != nil {
@@ -1208,7 +1213,7 @@ func (o *Orchestrator) nextRunFor(ctx context.Context, sandboxID string, runner 
 		// changes never touch it.
 		r, reclaimed, err := o.claim(ctx, sandboxID, store.RunStamp{
 			AgentVersion: sb.AgentVersion, AgentRef: sb.AgentRef, AgentRevision: sb.AgentRevision,
-			EnvironmentRef: sb.EnvironmentRef, EnvironmentRevision: sb.EnvironmentRevision, Owner: runner.Owner, SwitchesModel: runner.SwitchesModel, TakesSettings: runner.TakesSettings,
+			EnvironmentRef: sb.EnvironmentRef, EnvironmentRevision: sb.EnvironmentRevision, Owner: runner.Owner, SwitchesModel: runner.SwitchesModel, TakesSettings: runner.TakesSettings, RecallsInput: runner.RecallsInput,
 		})
 		if err == nil {
 			_ = reclaimed // run.start was appended by the claim itself (store.ClaimRunFor), once
@@ -1391,7 +1396,7 @@ func (o *Orchestrator) finishRunAttempt(ctx context.Context, sandboxID, runID st
 		evs = append(evs, queuedEvent(next))
 	}
 	r, err = o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: runID, From: []model.RunStatus{model.RunQueued, model.RunRunning},
-		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: evs, Next: l.next})
+		To: to, ExitCode: exitCode, FinishedAt: time.Now(), Usage: usage, Attempt: attempt, Events: evs, Next: l.next, Messages: &l.messages})
 	if errors.Is(err, store.ErrStaleAttempt) {
 		return err
 	}

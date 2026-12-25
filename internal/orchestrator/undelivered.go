@@ -29,6 +29,8 @@ func alsoUndeliveredID(runID string) string { return KeyedID("also-undelivered|"
 type left struct {
 	next  []*model.Run   // carry what the agent never got; empty: nothing, or it is not to be carried
 	lines []*model.Event // what the conversation says of the rest
+
+	messages store.MessageOutcome // the rest, by event
 }
 
 func (l *left) say(r *model.Run, outcome, text string, ids []int64) {
@@ -50,6 +52,7 @@ func leftBy(r *model.Run, input []*model.Event, carry bool, unstarted []int64) (
 			unsure = append(unsure, e.ID)
 		}
 	}
+	l.messages.Failed = unsure
 	if len(unsure) > 0 {
 		text := "The run ended before the agent confirmed these messages: it may not have received them. They are not sent again."
 		if r.InputTaken == nil {
@@ -62,6 +65,7 @@ func leftBy(r *model.Run, input []*model.Event, carry bool, unstarted []int64) (
 		return l
 	}
 	for _, e := range never {
+		l.messages.Cancelled = append(l.messages.Cancelled, e.ID)
 		unstarted = append(unstarted, e.ID)
 	}
 	if len(unstarted) > 0 {
@@ -89,11 +93,13 @@ func (o *Orchestrator) settleLeaving(ctx context.Context, r *model.Run, s store.
 		}
 	}
 	var evs []*model.Event
+	s.Messages = &store.MessageOutcome{}
 	s.Leave = func(r *model.Run, input []*model.Event) ([]*model.Run, []*model.Event) {
 		var l left
 		if !gone {
 			l = leftBy(r, input, carry, unstarted)
 		}
+		*s.Messages = l.messages
 		evs = append(l.lines, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(s.To)})
 		for _, next := range l.next {
 			evs = append(evs, queuedEvent(next))
@@ -141,10 +147,14 @@ func (o *Orchestrator) undelivered(ctx context.Context, sandboxID, runID string,
 	if err != nil {
 		return l, err
 	}
+	if evs, err = o.withoutCancelled(ctx, r, evs, lastInput, &l); err != nil {
+		return l, err
+	}
 	var unsure []int64
 	for len(evs) > 0 && evs[0].ID <= lastInput {
 		unsure, evs = append(unsure, evs[0].ID), evs[1:]
 	}
+	l.messages.Failed = unsure
 	if len(unsure) > 0 {
 		l.say(r, harness.Unconfirmed, "The agent's process ended before it confirmed these messages: it may not have received them. They are not sent again.", unsure)
 	}
@@ -185,16 +195,16 @@ func carrying(r *model.Run, evs []*model.Event) (out []*model.Run) {
 // carryingOne is the run id that carries evs after r. It is dated by the first of them: it runs
 // before what was queued after that message.
 func carryingOne(r *model.Run, id string, evs []*model.Event) *model.Run {
-	texts := make([]string, len(evs))
+	texts, ids := make([]string, len(evs)), make([]int64, len(evs))
 	for i, e := range evs {
-		texts[i] = e.Data
+		texts[i], ids[i] = e.Data, e.ID
 	}
 	at := evs[0].At
 	if !at.After(r.CreatedAt) {
 		at = r.CreatedAt.Add(time.Millisecond) // the clocks of two replicas: the next run is the later one
 	}
 	return &model.Run{ID: id, SandboxID: r.SandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: joinMessages(texts),
-		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage, ChatID: r.ChatID, RequestedModel: evs[0].Model, Settings: r.Settings.Clone()}
+		Status: model.RunQueued, CreatedAt: at, ResumeOf: r.ID, Session: r.Session, Mode: model.RunMessage, ChatID: r.ChatID, RequestedModel: evs[0].Model, Settings: r.Settings.Clone(), Carries: ids}
 }
 
 // joinMessages makes one message of several, their attached files listed together at its end,

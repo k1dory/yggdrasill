@@ -26,7 +26,7 @@ func TestKeyedSaidGoesWithItsDelivery(t *testing.T) {
 		input := func(said *KeyedSaid) error {
 			return s.AppendRunInput(ctx, &model.Event{SandboxID: sb.ID, RunID: run.ID, Type: model.EventInput, Data: "x"}, said)
 		}
-		task := func(said *KeyedSaid) error { _, err := s.AppendQueuedTask(ctx, run.ID, "+x", said); return err }
+		task := func(said *KeyedSaid) error { _, err := s.AppendQueuedTask(ctx, run.ID, "+x", said, nil); return err }
 		inputs, appended := 0, 0
 		check := func(what, seed, note string) {
 			t.Helper()

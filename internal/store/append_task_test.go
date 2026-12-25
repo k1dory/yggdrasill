@@ -22,7 +22,7 @@ func testAppendQueuedTask(t *testing.T, s Store) {
 	if err := s.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	r, err := s.AppendQueuedTask(ctx, run.ID, "\n\nuse pytest", nil)
+	r, err := s.AppendQueuedTask(ctx, run.ID, "\n\nuse pytest", nil, nil)
 	if err != nil || r.Task != "add tests\n\nuse pytest" || r.Status != model.RunQueued {
 		t.Fatalf("append to a queued run: %v %+v", err, r)
 	}
@@ -34,13 +34,13 @@ func testAppendQueuedTask(t *testing.T, s Store) {
 	if err != nil || claimed.Task != "add tests\n\nuse pytest" {
 		t.Fatalf("claim: %v %+v", err, claimed)
 	}
-	if _, err := s.AppendQueuedTask(ctx, run.ID, "\n\nlate", nil); !errors.Is(err, ErrConflict) {
+	if _, err := s.AppendQueuedTask(ctx, run.ID, "\n\nlate", nil, nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("append to a claimed run: %v", err)
 	}
 	if got, _ := s.GetRun(ctx, run.ID); got.Task != "add tests\n\nuse pytest" || got.Status != model.RunRunning {
 		t.Fatalf("claimed run changed: %+v", got)
 	}
-	if _, err := s.AppendQueuedTask(ctx, "run_nope", "x", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.AppendQueuedTask(ctx, "run_nope", "x", nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown run: %v", err)
 	}
 }

@@ -87,9 +87,10 @@ type round2Pod struct {
 }
 
 // newRound2Pod is a running sandbox with a bootstrapped pod and one queued run (not claimed).
-func newRound2Pod(t *testing.T) *round2Pod {
+func newRound2Pod(t *testing.T) *round2Pod { t.Helper(); return round2PodOf(t, newStack(t)) }
+
+func round2PodOf(t *testing.T, s *stack) *round2Pod {
 	t.Helper()
-	s := newStack(t)
 	base := s.orch.Store
 	st := &round2Store{Store: base}
 	s.orch.Store = st

@@ -259,6 +259,44 @@ link does not lead out of an allowed directory, or around a denied one. A rule n
 With `ask` or `deny`, the message's or the profile's, Claude reads the attachments of the conversation
 without a question: those files alone, by their exact paths, and not through links.
 
+Upgrade: use `instructions` and `permissions` only when every replica of the control plane is of a
+release that has them. An older replica answers 500 to the runner that asks it for such a run; the
+runner asks again every 5 seconds until a newer replica answers, and the sandbox's queue waits
+meanwhile. Before going back to an older release, cancel the queued runs that carry these settings:
+under it they wait until they are cancelled.
+
+### One message: its id, state and cancelling it
+
+The answer to `POST /messages` has a `message_id`. The same id is on the message's turn in the history
+and the stream, beside the numeric `id`, which stays the cursor. It does not change when another run
+takes the message over, and a repeat under the same `Idempotency-Key` gets it again.
+
+`client`, an object of strings (2 KiB of JSON), is the client's own label: it comes back with the turn
+and the message, is not given to the agent, and is erased with the conversation.
+
+`GET /messages/{message_id}` says what became of it: `waiting`, `taken`, `cancelled` or `failed` (its run
+ended, and whether the agent got it is not known: do not send it again without asking the person). `DELETE` cancels one that waits:
+
+| Where the message is | `DELETE` |
+|---|---|
+| in a run that has not started, or not handed to the runner | 200 at once |
+| in an ACP runner, behind the agent's turn | the runner is asked: 200, or 409 `message_taken` |
+| the runner does not answer within 10 s | 504: read the message, it may be cancelled |
+| in a runner of an older release | 409 `runner_outdated` |
+| with the agent, or on the stdin of a `stream-json` one | 409 `message_taken` |
+| its run ended before the agent confirmed it | 409 `message_failed` |
+| in the task of a waiting run where it cannot be told from the rest (a replica of an older release added to it) | 409 `conflict`: the run can be cancelled |
+
+A runner of a release that does not say what the agent got passes messages on at once: one handed to it is
+`taken` and does not count as waiting. If its run is then stopped, the message may still become `failed`.
+
+A cancelled message stays in the history with `state: cancelled`, and a system turn (`acp.undelivered`,
+`unprocessed`) names it to clients that have shown it. When its run ends while the runner is being asked,
+the message is cancelled or refused then; it does not go to the next run.
+
+Messages keep their order. At most 50 of a chat wait (429 `queue_full`). With a text-mode harness several
+messages may share one run and one turn, which then carries the id of the first.
+
 ### Another model for an existing sandbox
 
 Add it to `model.allowed` of the sandbox's profile: existing sandboxes offer it at once (see

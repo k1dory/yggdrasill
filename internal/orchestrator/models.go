@@ -125,12 +125,15 @@ func (o *Orchestrator) refuseRun(ctx context.Context, q *model.Run, line func(r 
 		return err
 	}
 	var evs []*model.Event
+	var lost store.MessageOutcome
 	_, err = o.Store.SettleRunWithEvents(ctx, store.Settle{RunID: q.ID, From: []model.RunStatus{model.RunQueued}, To: model.RunFailed, ExitCode: 1, FinishedAt: time.Now(),
+		Messages: &lost,
 		Leave: func(r *model.Run, input []*model.Event) ([]*model.Run, []*model.Event) {
 			var ids []int64
 			for _, e := range append(queued, input...) {
 				ids = append(ids, e.ID)
 			}
+			lost.Failed = ids
 			evs = []*model.Event{{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunOutput, Data: line(r, ids).String()},
 				{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(model.RunFailed)}}
 			return nil, evs
