@@ -647,7 +647,8 @@ paths:
         The service may have carried a request out although its answer did not arrive: after 504, 502
         `upstream_failed` or `upstream_too_large`, and an answer broken off. Look before a POST, PUT,
         PATCH or DELETE is sent again; the API does not repeat one. After 502 `service_not_listening`
-        and the API's 4xx the service did not get it.
+        and 409 the service did not get it; after 413 it may have seen the beginning of a body sent
+        without a length.
       responses:
         default: { description: "The service's answer, with `X-Service-Response: 1`; else an error of the API", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
