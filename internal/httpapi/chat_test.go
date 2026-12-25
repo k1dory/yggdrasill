@@ -99,7 +99,7 @@ func fakeRunner(ctx context.Context, t *testing.T, gw string, hdr map[string]str
 				}
 				_ = json.Unmarshal(b2, &out)
 				res.OK, res.Blob, res.Size, res.ContentType = r2.StatusCode == 201, out.Name, int64(len(content)), "text/plain"
-			case model.FSWrite:
+			case model.FSWrite, model.FSPut:
 				r2, b2 := call(t, "GET", gw+"/agent/blobs/"+req.Blob, "", nil, hdr)
 				if r2.StatusCode != 200 {
 					res.Error = "download: " + r2.Status

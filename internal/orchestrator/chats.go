@@ -25,6 +25,8 @@ const (
 type To struct {
 	Chat  string // a chat of the sandbox; "" or MainChat: the main one
 	Model string // one of Models; "": the profile's own
+	// Files are the attachments written for the message: a repeated keyed request answers with them.
+	Files []string
 }
 
 // ChatKey is chat as runs and events keep it ("" for the main one); store.ErrNotFound when the

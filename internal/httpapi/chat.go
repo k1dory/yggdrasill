@@ -78,7 +78,7 @@ type MessageResponse struct {
 var uploadNameRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // sendMessage: JSON {text, attachments} or multipart/form-data with a text field and file
-// parts (each written to uploads/<name> in the workspace before the message is sent).
+// parts (each written to a new file of uploads/ in the workspace before the message is sent).
 func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	sb, ok := p.sandbox(w, r)
 	if !ok {
@@ -87,6 +87,7 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req MessageRequest
 	var uploaded []string
+	written := &uploads{} // what is taken back when the message is refused
 	if isMultipart(r) {
 		// Capped as a whole (every file at its cap, see body.go), so what ParseMultipartForm
 		// spills to disk is bounded too; a form the idempotency middleware already parsed is
@@ -117,23 +118,16 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, err)
 			return
 		}
-		for _, fh := range files {
-			name := uploadName(fh)
-			if name == "" {
-				writeErr(w, http.StatusBadRequest, fmt.Errorf("attachment %q has no usable name", fh.Filename))
-				return
-			}
-			target := "uploads/" + name
-			res, err := p.writeUpload(r, sb, target, fh)
-			if err == nil && !res.OK {
-				err = fmt.Errorf("%w: %s", orchestrator.ErrRuntime, res.Error)
-			}
-			if err != nil {
+		up, err := p.writeUploads(r, sb, files)
+		if err != nil {
+			if errors.Is(err, errUploadName) {
+				writeErr(w, http.StatusBadRequest, err)
+			} else {
 				writeOrchErr(w, err)
-				return
 			}
-			uploaded = append(uploaded, target)
+			return
 		}
+		written, uploaded = up, up.paths
 		req.Attachments = append(req.Attachments, uploaded...)
 	} else {
 		if err := decodeJSON(w, r, &req); err != nil {
@@ -157,8 +151,11 @@ func (p *Platform) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Under an Idempotency-Key, Say delivers the message once for every attempt: a later one
 	// gets the earlier one's delivery (see Orchestrator.Say).
-	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model})
+	run, delivery, err := p.Orch.SayTo(r.Context(), id, text, orchestrator.To{Chat: req.Chat, Model: req.Model, Files: uploaded})
 	if err != nil {
+		if run == nil && notSaid(err) {
+			p.removeUploads(r, sb, written)
+		}
 		writeOrchErr(w, err)
 		return
 	}
