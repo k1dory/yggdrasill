@@ -258,7 +258,7 @@ takes the message over, and a repeat under the same `Idempotency-Key` gets it ag
 and the message, is not given to the agent, and is erased with the conversation.
 
 `GET /messages/{message_id}` says what became of it: `waiting`, `taken`, `cancelled` or `failed` (its run
-ended before the agent confirmed it; it is not sent again). `DELETE` cancels one that waits:
+ended, and whether the agent got it is not known: do not send it again without asking the person). `DELETE` cancels one that waits:
 
 | Where the message is | `DELETE` |
 |---|---|

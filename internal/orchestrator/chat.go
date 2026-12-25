@@ -67,9 +67,6 @@ func (o *Orchestrator) Send(ctx context.Context, sandboxID, text string, to To) 
 			run, how, wake, _, err = o.keyedSaid(ctx, sandboxID)
 			return err
 		}
-		if err == nil && how != DeliveredInput { // that one is recorded with the delivery (saidWith)
-			o.recordSaid(ctx, sandboxID, run, how, to.Files)
-		}
 		return err
 	})
 	if err == nil && wake {
@@ -155,7 +152,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		}
 		// The session of the run it continues is known once that run has spoken; NextRun
 		// resolves it when this one starts.
-		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -175,7 +172,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 			active, closing = newest, false
 		}
 		if closing || !o.takes(sb, active, requested, settings) {
-			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 			if err != nil {
 				return nil, "", false, err
 			}
@@ -187,13 +184,13 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		return active, DeliveredInput, asleep, nil
 	}
 	if last != nil {
-		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: last.ID, Session: last.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
 		return r, DeliveredResumed, wake, nil
 	}
-	r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), &model.Run{Task: text, ChatID: chat, RequestedModel: requested, Settings: settings})
+	r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ChatID: chat, RequestedModel: requested, Settings: settings})
 	if err != nil {
 		return nil, "", false, err
 	}

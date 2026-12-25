@@ -722,9 +722,9 @@ func (m *Memory) ReserveIdempotent(_ context.Context, key, bodyHash string) (*Id
 		m.idem[key] = v
 		return cloneIdem(v), true, nil
 	}
-	// As Postgres: released (no owner) is taken by any body, the seed kept for the same one;
+	// As Postgres: released (no owner) is taken by any body unless it delivered, the seed kept for the same one;
 	// abandoned (owned, stale) only by the same body; a legacy record (no seed) never.
-	released := v.Token == ""
+	released := v.Token == "" && (v.BodyHash == bodyHash || saidRun(v.keyedSaid) == "")
 	abandoned := v.BodyHash == bodyHash && v.CreatedAt.Before(now.Add(-IdempotencyStale))
 	if v.InProgress() && !v.Legacy() && (released || abandoned) {
 		if v.BodyHash != bodyHash {
@@ -2227,7 +2227,7 @@ func (m *Memory) NoteKeyedSaid(_ context.Context, seed, said string) error {
 	return m.noteSaidLocked(&KeyedSaid{Seed: seed, Note: said}, saidRun(said))
 }
 
-func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event) error {
+func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event, said *KeyedSaid) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, dup := m.runs[r.ID]; dup {
@@ -2235,6 +2235,9 @@ func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event)
 	}
 	n := newRun(r)
 	if err := m.admitRunLocked(n); err != nil {
+		return err
+	}
+	if err := m.noteSaidLocked(said, r.ID); err != nil {
 		return err
 	}
 	m.runs[r.ID] = n

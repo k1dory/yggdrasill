@@ -674,5 +674,6 @@ type KeyedResults interface {
 	// CreateKeyedRun is CreateRun and AppendEvent of e (the run's run.queued) in one
 	// transaction: a keyed run an attempt finds always has the event the conversation's user
 	// turn is read from, whatever became of the attempt that queued it. e.ID is set.
-	CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event) error
+	// said is recorded with them (KeyedSaid).
+	CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event, said *KeyedSaid) error
 }

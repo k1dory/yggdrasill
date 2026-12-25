@@ -704,7 +704,7 @@ func TestRound2KeyedRunCarriesItsQueuedEvent(t *testing.T) {
 				r := &model.Run{ID: "run_keyed", SandboxID: sb.ID, Tenant: sb.Tenant, Slug: sb.Slug, Task: "build",
 					Status: model.RunQueued, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
 				e := &model.Event{SandboxID: sb.ID, Tenant: sb.Tenant, Slug: sb.Slug, RunID: r.ID, Type: model.EventRunQueued}
-				err := s.CreateKeyedRun(ctx, r, e)
+				err := s.CreateKeyedRun(ctx, r, e, nil)
 				switch {
 				case err == nil:
 					wins.Add(1)
@@ -756,7 +756,7 @@ func TestRound2PostgresKeyedRunIsOneTransaction(t *testing.T) {
 	go func() {
 		r := &model.Run{ID: "run_keyed_tx", SandboxID: sb.ID, Tenant: sb.Tenant, Slug: sb.Slug, Task: "build",
 			Status: model.RunQueued, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
-		done <- p.CreateKeyedRun(ctx, r, &model.Event{SandboxID: sb.ID, Tenant: sb.Tenant, Slug: sb.Slug, RunID: r.ID, Type: model.EventRunQueued})
+		done <- p.CreateKeyedRun(ctx, r, &model.Event{SandboxID: sb.ID, Tenant: sb.Tenant, Slug: sb.Slug, RunID: r.ID, Type: model.EventRunQueued}, nil)
 	}()
 	select {
 	case <-entered:

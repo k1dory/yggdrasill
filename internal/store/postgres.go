@@ -966,13 +966,15 @@ func (p *Postgres) ReserveIdempotent(ctx context.Context, key, bodyHash string) 
 		if !errors.Is(err, ErrNotFound) {
 			return nil, false, err
 		}
-		// Released (no owner): any body takes it, keeping the seed only for the same body.
+		// Released (no owner): any body takes it, keeping the seed only for the same body; once it has
+		// delivered (said), only the same one.
 		// Abandoned (owned, stale): only the same body, seed kept. Legacy (no seed): never.
 		rec, err = scanIdem(p.pool.QueryRow(ctx, `UPDATE idempotency SET generation = generation + 1, created_at = now(), token = $4,
 				seed = CASE WHEN body_hash = $2 THEN seed ELSE $3 END,
 				created = CASE WHEN body_hash = $2 THEN created ELSE '' END,
 				said = CASE WHEN body_hash = $2 THEN said ELSE '' END, body_hash = $2
-			WHERE key=$1 AND status=0 AND seed <> '' AND (token = '' OR body_hash=$2 AND created_at < now() - $5::interval)
+			WHERE key=$1 AND status=0 AND seed <> ''
+				AND (token = '' AND (body_hash=$2 OR COALESCE(NULLIF(said, '')::jsonb->>'run', '') = '') OR body_hash=$2 AND created_at < now() - $5::interval)
 			RETURNING `+idemCols, key, bodyHash, NewIdempotencySeed(), NewIdempotencySeed(), IdempotencyStale.String()))
 		if err == nil {
 			return rec, true, nil
@@ -2604,8 +2606,11 @@ func (p *Postgres) NoteKeyedSaid(ctx context.Context, seed, said string) error {
 	})
 }
 
-func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event) error {
+func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event, said *KeyedSaid) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := noteSaidTx(ctx, tx, said, r.ID); err != nil {
+			return err
+		}
 		if err := createRunIn(ctx, tx, r); err != nil {
 			return err
 		}

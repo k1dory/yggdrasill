@@ -17,7 +17,7 @@ import (
 
 var (
 	ErrMessageTaken   = errors.New("the agent has got the message")
-	ErrMessageFailed  = errors.New("the message's run ended before the agent confirmed it: it is not sent again")
+	ErrMessageFailed  = errors.New("the message's run ended, and whether the agent got the message is not known: do not send it again automatically")
 	ErrQueueFull      = errors.New("too many messages wait")
 	ErrRecallOutdated = errors.New("the sandbox's runner has the message and is of a release that cannot give it back: restart the sandbox on the current release")
 )

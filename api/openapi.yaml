@@ -82,12 +82,9 @@ info:
       bytes, so a retry under a new boundary replays. A reservation left unfinished for two minutes
       (its replica died), or released by a failed attempt, is taken over by the next repeat, which
       answers with the sandbox or run an earlier attempt created rather than creating another (a
-      sandbox it created and that was deleted since is not made again: 409). A message that starts
-      a run is delivered once for all attempts. One that is delivered into a run that already
-      exists (input to a running run, or text joined to a queued run's task) is delivered once
-      too, except when the replica that delivered it dies before recording the delivery: the
-      next attempt then delivers it again. A client for which a repeated message is harmful
-      should not retry such a message automatically. A reservation left unfinished by a replica
+      sandbox it created and that was deleted since is not made again: 409). A message or a run is
+      delivered once for all attempts, and a key that delivered one takes no other body, also when
+      that attempt answered with an error (422). A reservation left unfinished by a replica
       of a release before this behaviour is not run again: 409 until it expires, so check whether
       it took effect and retry under a new key.
     * Unknown routes and methods answer the same JSON error shape (404 / 405 with `Allow`).
@@ -802,7 +799,7 @@ paths:
         still there: read it with GET.
       responses:
         "200": { description: Cancelled, content: { application/json: { schema: { $ref: "#/components/schemas/SentMessage" } } } }
-        "409": { description: "`message_taken`: the agent has it; `message_failed`: its run ended before the agent confirmed it, and it is not sent again; `runner_outdated`: the runner holds it and is of a release that cannot give it back", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "`message_taken`: the agent has it; `message_failed`: its run ended, and whether the agent got the message is not known: do not send it again automatically; `runner_outdated`: the runner holds it and is of a release that cannot give it back", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -3974,7 +3971,7 @@ components:
       required: [message_id, state, run_id, created_at]
       properties:
         message_id: { type: string }
-        state: { type: string, enum: [waiting, taken, cancelled, failed], description: "waiting: the agent has not got it; taken: it has; cancelled: it never got it and will not, the message or its run was cancelled; failed: its run ended before the agent confirmed it, or could not take it, and it is not sent again" }
+        state: { type: string, enum: [waiting, taken, cancelled, failed], description: "waiting: the agent has not got it; taken: it has; cancelled: it never got it and will not, the message or its run was cancelled; failed: its run ended, and whether the agent got the message is not known (the conversation says so, or why the run was refused): the server does not send it again, a client should not either without asking the person" }
         run_id: { type: string, description: "The run that carries it now" }
         chat_id: { type: string, description: "Absent: `main`" }
         client: { type: object, additionalProperties: { type: string } }

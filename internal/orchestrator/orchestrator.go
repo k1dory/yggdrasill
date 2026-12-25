@@ -1080,11 +1080,11 @@ func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.
 // is left to the caller: it takes the tenant lock, so it must happen outside any other lock
 // the caller holds (locks are a bounded resource shared by every replica).
 func (o *Orchestrator) enqueue(ctx context.Context, sandboxID string, r *model.Run) (*model.Run, bool, error) {
-	return o.enqueueMessage(ctx, sandboxID, nil, r)
+	return o.enqueueMessage(ctx, sandboxID, nil, nil, r)
 }
 
 // enqueueMessage is enqueue of the run msg starts.
-func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg *model.SentMessage, r *model.Run) (*model.Run, bool, error) {
+func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg *model.SentMessage, files []string, r *model.Run) (*model.Run, bool, error) {
 	if strings.TrimSpace(r.Task) == "" {
 		return nil, false, fmt.Errorf("%w: task is required", ErrBadRequest)
 	}
@@ -1097,7 +1097,7 @@ func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg
 	}
 	r.ID, r.SandboxID, r.Tenant, r.Slug = idFor(ctx, "run"), sandboxID, sb.Tenant, sb.Slug
 	r.Status, r.CreatedAt = model.RunQueued, time.Now()
-	if err := o.insertRun(ctx, r, msg); err != nil {
+	if err := o.insertRun(ctx, r, msg, files); err != nil {
 		return nil, false, err
 	}
 	o.Touch(ctx, sandboxID)
