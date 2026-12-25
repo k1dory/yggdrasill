@@ -2,6 +2,7 @@ package integration
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func runOfACall(t *testing.T, st store.Store, sb *model.Sandbox, running string,
 				run = claim
 			}
 			code, seen, raw := get(agent, "GET", url, h)
-			if code != 200 || seen["h:X-Agent-Run"] != run || seen["h:X-Agent-Chat"] != chat || seen["h:X-Sandbox-Run"] != "" || seen["h:X-Agent-Sandbox"] != sb.ID {
+			if code != 200 || seen["h:X-Agent-Run"] != run || seen["h:X-Agent-Chat"] != chat || seen["h:X-Sandbox-Run"] != "" || seen["h:X-Agent-Sandbox"] != sb.ID || strings.Contains(raw, "http.reverse_proxy") {
 				t.Errorf("%s says %q: %d %s", url, claim, code, raw)
 			}
 		}
