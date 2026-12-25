@@ -416,6 +416,9 @@ func (m *Memory) UpdateSandbox(_ context.Context, s *model.Sandbox) error {
 	if m.previewTaken(s) {
 		return fmt.Errorf("%w: preview host %s", ErrDuplicate, s.Preview.Host)
 	}
+	if s.Preview != nil && m.privatePortLocked(s.ID, s.Preview.Port) {
+		return ErrServicePrivate
+	}
 	s.Revision++
 	c := cloneSandbox(s)
 	// Like Postgres (GREATEST): a Touch that landed after the caller's read is not rolled back.

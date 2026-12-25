@@ -16,17 +16,22 @@ import (
 //	GET    /v1/sandboxes/{id}/services/{name}  its state and the end of its log
 //	DELETE /v1/sandboxes/{id}/services/{name}  stop and forget it
 //	GET    /v1/sandboxes/{id}/services         every one
+//	ANY    /v1/sandboxes/{id}/services/{name}/proxy/{path}  a request to it (service_proxy.go)
+//	GET    /v1/sandboxes/{id}/ports            what listens in the sandbox
 func (p *Platform) serviceRoutes(mux *routeMux) {
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/services/{name}", p.auth(p.putService))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/services/{name}", p.auth(p.getService))
 	mux.HandleFunc("DELETE /v1/sandboxes/{id}/services/{name}", p.auth(p.deleteService))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/services", p.auth(p.listServices))
+	p.serviceProxyRoutes(mux)
 }
 
 func writeServiceErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrPortTaken):
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeServicePort}, err)
+	case errors.Is(err, orchestrator.ErrNotRunning):
+		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeNotRunning}, err)
 	case errors.Is(err, orchestrator.ErrRunnerOutdated):
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeRunnerOutdated}, err)
 	default:
@@ -43,12 +48,13 @@ func (p *Platform) putService(w http.ResponseWriter, r *http.Request) {
 		Command string `json:"command"`
 		Workdir string `json:"workdir"`
 		Port    int    `json:"port"`
+		Private *bool  `json:"private"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeBodyErr(w, err)
 		return
 	}
-	s, created, err := p.Orch.PutService(r.Context(), sb, model.Service{Name: r.PathValue("name"), Command: req.Command, Workdir: req.Workdir, Port: req.Port})
+	s, created, err := p.Orch.PutService(r.Context(), sb, model.Service{Name: r.PathValue("name"), Command: req.Command, Workdir: req.Workdir, Port: req.Port}, req.Private)
 	if err != nil {
 		writeServiceErr(w, err)
 		return

@@ -87,7 +87,7 @@ func checkService(s *model.Service) (err error) {
 
 // PutService declares a service of the sandbox (store.PutService). It does not wake the sandbox: a
 // sleeping one starts its services with its next pod.
-func (o *Orchestrator) PutService(ctx context.Context, sb *model.Sandbox, s model.Service) (*model.Service, bool, error) {
+func (o *Orchestrator) PutService(ctx context.Context, sb *model.Sandbox, s model.Service, private *bool) (*model.Service, bool, error) {
 	if err := checkService(&s); err != nil {
 		return nil, false, err
 	}
@@ -101,7 +101,7 @@ func (o *Orchestrator) PutService(ctx context.Context, sb *model.Sandbox, s mode
 	if outdated {
 		return nil, false, ErrRunnerOutdated
 	}
-	out, created, err := o.Store.PutService(ctx, sb.ID, s, maxServices)
+	out, created, err := o.Store.PutService(ctx, sb.ID, s, private, maxServices)
 	if errors.Is(err, store.ErrTooMany) {
 		return nil, false, fmt.Errorf("%w: a sandbox has at most %d services", ErrQuota, maxServices)
 	}

@@ -1343,22 +1343,26 @@ const (
 	CodeUnavailable  = "unavailable"
 	CodeInvalid      = "invalid" // 422: the request was understood and refused by validation
 
-	CodeInvalidPlan       = "invalid_plan"         // 422: a bundle does not validate; the plan is attached
-	CodeNothingToRollBack = "nothing_to_roll_back" // 422: the rollback would change nothing
-	CodeUnreachable       = "unreachable"          // 502: a Git repository could not be read
-	CodeCredential        = "credential"           // 422: the credential a spec names is not available
-	CodeStopped           = "stopped"              // 409: an apply of a sync did not finish
-	CodeRateLimited       = "rate_limited"         // 429: too many attempts from this address
-	CodeCursorExpired     = "cursor_expired"       // 410: events after the cursor were deleted (event retention)
-	CodePreviewTaken      = "preview_host_taken"   // 409: another sandbox holds the preview host
-	CodeServicePort       = "service_port_taken"   // 409: another service of the sandbox has the port
-	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services, or cannot do the file operation or give a message back
-	CodeMessageTaken      = "message_taken"        // 409: the agent has the message
-	CodeMessageFailed     = "message_failed"       // 409: its run ended before the agent confirmed it
-	CodeQueueFull         = "queue_full"           // 429: too many messages of the chat wait
-	CodeVersionMismatch   = "version_mismatch"     // 412: the file is not of the version the request names
-	CodeNotEmpty          = "directory_not_empty"  // 409: deleting a directory needs recursive
-	CodeTargetExists      = "target_exists"        // 409: a rename never replaces
+	CodeInvalidPlan       = "invalid_plan"          // 422: a bundle does not validate; the plan is attached
+	CodeNothingToRollBack = "nothing_to_roll_back"  // 422: the rollback would change nothing
+	CodeUnreachable       = "unreachable"           // 502: a Git repository could not be read
+	CodeCredential        = "credential"            // 422: the credential a spec names is not available
+	CodeStopped           = "stopped"               // 409: an apply of a sync did not finish
+	CodeRateLimited       = "rate_limited"          // 429: too many attempts from this address
+	CodeCursorExpired     = "cursor_expired"        // 410: events after the cursor were deleted (event retention)
+	CodePreviewTaken      = "preview_host_taken"    // 409: another sandbox holds the preview host
+	CodeServicePort       = "service_port_taken"    // 409: another service of the sandbox has the port
+	CodeRunnerOutdated    = "runner_outdated"       // 409: the sandbox's runner keeps no services, or cannot do the file operation or give a message back
+	CodeMessageTaken      = "message_taken"         // 409: the agent has the message
+	CodeMessageFailed     = "message_failed"        // 409: its run ended before the agent confirmed it
+	CodeQueueFull         = "queue_full"            // 429: too many messages of the chat wait
+	CodeServicePrivate    = "service_private"       // 409: the preview and a private service would have one port
+	CodeNotRunning        = "sandbox_not_running"   // 409: the request needs the pod and does not wake the sandbox
+	CodeServiceSilent     = "service_not_listening" // 502: nothing listens on the service's port
+	CodeServiceTooLarge   = "upstream_too_large"    // 502: the service's answer is over the limit
+	CodeVersionMismatch   = "version_mismatch"      // 412: the file is not of the version the request names
+	CodeNotEmpty          = "directory_not_empty"   // 409: deleting a directory needs recursive
+	CodeTargetExists      = "target_exists"         // 409: a rename never replaces
 
 	// 403: conversations of deleted sandboxes are not kept here (sandbox.deleted_conversations)
 	CodeNotKept = "conversation_not_kept"
@@ -1464,6 +1468,8 @@ func writeOrchErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrDuplicate):
 		// Not a lost race (retrying does not help): another sandbox holds the value.
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodePreviewTaken}, err)
+	case errors.Is(err, store.ErrServicePrivate):
+		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeServicePrivate}, err)
 	case errors.Is(err, orchestrator.ErrMessageTaken):
 		writeErrWith(w, http.StatusConflict, ErrorBody{Code: CodeMessageTaken}, err)
 	case errors.Is(err, orchestrator.ErrMessageFailed):

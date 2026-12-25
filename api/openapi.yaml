@@ -581,6 +581,7 @@ paths:
                 command: { type: string, maxLength: 4096, description: "Run by `/bin/sh -lc`" }
                 workdir: { type: string, maxLength: 1024, description: "Directory inside the workspace, relative to it (or under `/workspace`); absent: its root. The checkout is `repo`" }
                 port: { type: integer, minimum: 1, maximum: 65535, description: "The port the command listens on, on all addresses (`0.0.0.0`): the preview cannot reach a loopback one. Not 4480, the sandbox's own" }
+                private: { type: boolean, description: "No preview shows it: it is reached with `/services/{name}/proxy/` only. Absent: as it was, `false` for a new service; only an explicit `false` ends it. Changing this alone does not restart it" }
       responses:
         "200":
           description: Replaced, or as it was
@@ -590,7 +591,7 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/Service" } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "409":
-          description: "`service_port_taken`: another service of the sandbox has the port; `runner_outdated`: the running pod's agent image is of a release without services; `conflict`: the sandbox is being deleted"
+          description: "`service_port_taken`: another service of the sandbox has the port; `service_private`: it is private and the preview has the port; `runner_outdated`: the running pod's agent image is of a release without services; `conflict`: the sandbox is being deleted"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "413": { $ref: "#/components/responses/TooLarge" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -622,6 +623,65 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/sandboxes/{id}/services/{name}/proxy/{path}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - { name: name, in: path, required: true, schema: { type: string } }
+      - { name: path, in: path, required: true, schema: { type: string }, description: "The rest of the path, slashes included; may be empty" }
+    get: &serviceProxy
+      tags: [services]
+      summary: A request to a declared service (HEAD too)
+      description: |
+        The method, path, query and body go to the service's port as they are, `Authorization` and
+        `Cookie` excepted; its answer comes back without `Set-Cookie` and with
+        `X-Service-Response: 1`. An answer without that header is the API's own. `Location` is as the
+        service wrote it: the path here is not put before it. The service must listen on more than
+        loopback, as for the preview.
+
+        Works for a private service and for any other. It counts as activity and does not wake a
+        sandbox. A request is at most 1 MiB, an answer 25 MiB: an answer that says its length is refused
+        (502 `upstream_too_large`), one that does not is broken off at the limit. The body of the
+        request has 60 s to arrive (408 `timeout`), the answer 60 s to begin and to end. No WebSocket.
+
+        The service may have carried a request out although its answer did not arrive: after 504, 502
+        `upstream_failed` or `upstream_too_large`, and an answer broken off. Look before a POST, PUT,
+        PATCH or DELETE is sent again; the API does not repeat one. After 502 `service_not_listening`
+        and the API's 4xx the service did not get it.
+      responses:
+        default: { description: "The service's answer, with `X-Service-Response: 1`; else an error of the API", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { description: "`timeout`: the request's body did not arrive in time; the service did not get it", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "`sandbox_not_running`: wake it first", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { description: "`service_not_listening`: nothing listens on the port, or on loopback only; `upstream_too_large`; `upstream_failed`: the connection failed", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/Timeout" }
+    post: *serviceProxy
+    put: *serviceProxy
+    patch: *serviceProxy
+    delete: *serviceProxy
+    options: *serviceProxy
+  /v1/sandboxes/{id}/ports:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [services]
+      summary: What listens on TCP in the sandbox now
+      description: By number, the sandbox's own port left out. Asked of the runner; wakes nothing and is not activity.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Port" } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/SandboxForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`sandbox_not_running`: wake it first; `runner_outdated`: the pod's agent image is of a release that cannot tell", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Upstream" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/Timeout" }
         default: { $ref: "#/components/responses/Error" }
   /v1/sandboxes/{id}/models:
     parameters: [{ $ref: "#/components/parameters/id" }]
@@ -1293,7 +1353,8 @@ paths:
         "409":
           description: >-
             `preview_host_taken`: another sandbox already holds this host. Hosts are derived from the
-            sandbox's id, so this is not expected; retrying does not help.
+            sandbox's id, so this is not expected; retrying does not help. `service_private`: the port is of a
+            private service.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3369,7 +3430,7 @@ components:
         error: { type: string, description: Human-readable message }
         code:
           type: string
-          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, conversation_not_kept, runner_outdated, message_taken, message_failed, queue_full, version_mismatch, directory_not_empty, target_exists, not_a_repository, unsupported_repository, local_changes, diverged, other_branch, commit_not_found, no_upstream, repository_busy, run_active, filters_in_use]
+          enum: [bad_request, unauthorized, forbidden, not_found, conflict, too_large, quota_exceeded, rate_limited, upstream_failed, timeout, invalid, internal, unavailable, invalid_plan, nothing_to_roll_back, unreachable, credential, stopped, cursor_expired, preview_host_taken, service_port_taken, service_private, sandbox_not_running, service_not_listening, upstream_too_large, conversation_not_kept, runner_outdated, message_taken, message_failed, queue_full, version_mismatch, directory_not_empty, target_exists, not_a_repository, unsupported_repository, local_changes, diverged, other_branch, commit_not_found, no_upstream, repository_busy, run_active, filters_in_use]
         request_id: { type: string }
         sync: { $ref: "#/components/schemas/GitSync", description: "Git check or sync errors: the record" }
         plan: { type: object, description: "invalid_plan of an apply: the plan with the problems per document" }
@@ -3959,18 +4020,27 @@ components:
         to: { description: "Absent when the field is removed" }
     Service:
       type: object
-      required: [name, command, workdir, port, state, restarts, created_at, updated_at]
+      required: [name, command, workdir, port, private, state, restarts, created_at, updated_at]
       properties:
         name: { type: string }
         command: { type: string }
         workdir: { type: string, description: "Relative to the workspace, `.` its root" }
         port: { type: integer }
+        private: { type: boolean, description: "No preview shows it" }
         state: { type: string, enum: [starting, running, failed, stopped], description: "`starting`: does not listen yet, or waits to be started again (`error` says why); `running`: its port listens; `failed`: given up after five failures in a row, or at once when starting again cannot help, `error` says why; `stopped`: the sandbox has no pod" }
         error: { type: string }
         restarts: { type: integer, description: "Since it was declared or the pod started" }
         log: { type: string, description: "The end of its output, at most 32 KiB, known secrets masked; only of `GET /services/{name}`" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time, description: "The last change of the service itself" }
+    Port:
+      type: object
+      required: [port, address, public]
+      properties:
+        port: { type: integer }
+        address: { type: string, description: "The widest address it listens on: `0.0.0.0`, `::`, `127.0.0.1`…" }
+        public: { type: boolean, description: "Beyond loopback: a preview or the proxy of a service can reach it. Not whether anybody can now" }
+        service: { type: string, description: "The declared service of the port" }
     Chat:
       type: object
       required: [id, sandbox_id, title, created_at]
@@ -4052,7 +4122,7 @@ components:
       description: A file operation asked of the pod (the data of an fs.request event)
       properties:
         id: { type: string }
-        op: { type: string, enum: [list, read, write, put, delete, move, git], description: "put: write with a condition, or over 16 MiB" }
+        op: { type: string, enum: [list, read, write, put, delete, move, git, ports], description: "put: write with a condition, or over 16 MiB; ports: what listens in the pod" }
         path: { type: string, description: "Relative to /workspace" }
         depth: { type: integer, description: "list: levels below path to include (1 = its entries)" }
         blob: { type: string, description: "write: the blob holding the content (GET /agent/blobs/{name})" }
@@ -4073,6 +4143,7 @@ components:
         ok: { type: boolean }
         error: { type: string }
         entries: { type: array, items: { $ref: "#/components/schemas/FSEntry" }, description: list }
+        ports: { type: array, items: { $ref: "#/components/schemas/Port" }, description: ports }
         truncated: { type: boolean, description: "list: more entries than the limit" }
         blob: { type: string, description: "read: the blob holding the content (POST /agent/blobs)" }
         size: { type: integer, format: int64, description: "read / write" }

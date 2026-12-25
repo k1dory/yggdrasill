@@ -601,7 +601,7 @@ func (p *Postgres) UpdateSandbox(ctx context.Context, s *model.Sandbox) error {
 		return fmt.Errorf("%w: preview host: %v", ErrDuplicate, err)
 	}
 	if err != nil {
-		return err
+		return privateService(err)
 	}
 	if tag.RowsAffected() == 0 {
 		var one int

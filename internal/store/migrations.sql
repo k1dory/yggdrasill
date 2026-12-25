@@ -753,6 +753,38 @@ INSERT INTO chat_activity (sandbox_id, chat_id, tenant, owner, last_activity, la
                FROM runs GROUP BY sandbox_id, chat_id) r USING (sandbox_id, chat_id)
     ON CONFLICT DO NOTHING;
 
+-- step 25: services no preview shows
+ALTER TABLE services ADD COLUMN IF NOT EXISTS private boolean NOT NULL DEFAULT false;
+
+-- Triggers, not code: a replica of an older release does not know the column and would open a preview
+-- on the port. The sandbox's row, which both sides lock, puts one change before the other.
+CREATE OR REPLACE FUNCTION preview_of_no_private_service() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM services WHERE sandbox_id = NEW.id AND port = NEW.preview_port AND private) THEN
+        RAISE EXCEPTION 'port % is of a private service', NEW.preview_port USING ERRCODE = 'ASP01';
+    END IF;
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS preview_of_no_private_service ON sandboxes;
+CREATE TRIGGER preview_of_no_private_service BEFORE UPDATE OF preview_port ON sandboxes
+    FOR EACH ROW WHEN (NEW.preview_port IS NOT NULL) EXECUTE FUNCTION preview_of_no_private_service();
+
+CREATE OR REPLACE FUNCTION private_service_has_no_preview() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    preview integer;
+BEGIN
+    SELECT preview_port INTO preview FROM sandboxes WHERE id = NEW.sandbox_id FOR NO KEY UPDATE;
+    IF preview = NEW.port THEN
+        RAISE EXCEPTION 'the preview shows port %', NEW.port USING ERRCODE = 'ASP01';
+    END IF;
+    RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS private_service_has_no_preview ON services;
+CREATE TRIGGER private_service_has_no_preview BEFORE INSERT OR UPDATE OF port, private ON services
+    FOR EACH ROW WHEN (NEW.private) EXECUTE FUNCTION private_service_has_no_preview();
+
 -- every start: repairs of rows a replica of an older release may still write
 -- No DDL here: these run on every start, after the steps, because during a rolling update an
 -- older replica keeps writing the old form after the step that introduced the new one ran.

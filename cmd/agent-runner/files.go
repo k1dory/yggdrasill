@@ -134,6 +134,8 @@ func (c *client) serveFile(ctx context.Context, root string, req model.FSRequest
 		err = c.deletePath(ws, rel, req)
 	case model.FSMove:
 		res, err = c.movePath(ws, rel, req)
+	case model.FSPorts:
+		res.Ports, err = listeningPorts()
 	default:
 		err = errors.New(model.FSUnknownOp + req.Op)
 	}
