@@ -369,7 +369,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 		ReadyTimeout: cfg.Sandbox.ReadyTimeout, IdleCheckEvery: cfg.Sandbox.IdleCheckEvery,
 		DefaultQuota: cfg.Quotas.Default, Quotas: cfg.Quotas.Tenants,
 		DefaultAgentVersion: cfg.Agent.Default, Versions: cfg.Agent.Versions, EnvVersion: envVersion,
-		DefaultHarnessInput: cfg.Kube.HarnessInput, EventRetention: cfg.Sandbox.EventRetention,
+		DefaultHarnessInput: cfg.Kube.HarnessInput, EventRetention: cfg.Sandbox.EventRetention, EraseDeleted: cfg.Sandbox.DeletedConversations == "delete",
 		NoPartialText: cfg.Sandbox.PartialText != nil && !*cfg.Sandbox.PartialText,
 		Files:         cfg.Files,
 	}, log)

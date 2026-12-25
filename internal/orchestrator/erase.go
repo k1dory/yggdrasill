@@ -44,6 +44,16 @@ func (o *Orchestrator) DeleteAndErase(ctx context.Context, id string) (done bool
 	return o.eraseFor(ctx, store.Erasure{SandboxID: id, Chat: store.EveryChat}, eraseWait), nil
 }
 
+// EraseDeleted deletes every conversation of a sandbox that is gone already.
+func (o *Orchestrator) EraseDeleted(ctx context.Context, id string) (done bool, err error) {
+	e, err := o.Store.EraseDeletedSandbox(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	o.publish(e)
+	return o.eraseFor(ctx, store.Erasure{SandboxID: id, Chat: store.EveryChat}, eraseWait), nil
+}
+
 // eraseFor deletes the events of e for at most wait. The conversation is given up already: a
 // failure here only leaves the rest to the reconciler.
 func (o *Orchestrator) eraseFor(ctx context.Context, e store.Erasure, wait time.Duration) bool {

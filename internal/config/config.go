@@ -200,6 +200,9 @@ type Config struct {
 		// EventRetention: events older than this are deleted, except the conversations of
 		// sandboxes that exist, unfinished runs and sandbox status changes. 0 (default): never.
 		EventRetention time.Duration `yaml:"event_retention"`
+		// DeletedConversations: what becomes of the conversations of a sandbox that is deleted or
+		// expires, when its deletion does not say: keep (default) or delete.
+		DeletedConversations string `yaml:"deleted_conversations"`
 		// PartialText: the text an agent is writing is kept for messages/stream?partial=true. Absent: true.
 		PartialText *bool `yaml:"partial_text"`
 	} `yaml:"sandbox"`
@@ -387,6 +390,13 @@ func Load(path string) (*Config, error) {
 	// Retried requests and file operations look back up to a day.
 	if d := c.Sandbox.EventRetention; d > 0 && d < 24*time.Hour {
 		return nil, fmt.Errorf("%s: sandbox.event_retention must be 0 (keep everything) or at least 24h", path)
+	}
+	switch c.Sandbox.DeletedConversations {
+	case "":
+		c.Sandbox.DeletedConversations = "keep"
+	case "keep", "delete":
+	default:
+		return nil, fmt.Errorf("%s: sandbox.deleted_conversations: %q is not keep or delete", path, c.Sandbox.DeletedConversations)
 	}
 	switch c.Accounting.EgressTrace {
 	case "":

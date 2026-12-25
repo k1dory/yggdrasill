@@ -363,3 +363,106 @@ func TestErasureRacesNewRunsAndOutput(t *testing.T) {
 		t.Logf("deleted first %d, run first %d", erased, refused)
 	})
 }
+
+// What a deleted sandbox left is erased later, once, and by the tenant it is still known to have had.
+func TestConversationsOfADeletedSandboxAreErasedLater(t *testing.T) {
+	bothStores(t, func(t *testing.T, s Store) {
+		ctx := t.Context()
+		const sb, silent = "sb-er7", "sb-er7-silent" // silent: nothing was said in it
+		for _, id := range []string{sb, silent} {
+			eraseSandbox(t, s, id)
+			mustDo(t, s.AppendEvent(ctx, &model.Event{SandboxID: id, Tenant: "acme", Slug: "dev", Type: model.EventStatus, Data: "running", At: time.Now()}))
+		}
+		mustDo(t, s.CreateRun(ctx, eraseRun(sb, "run_er7", "", model.RunDone)))
+		eraseEvents(t, s, sb, "run_er7", model.EventRunOutput, 3)
+		for _, id := range []string{sb, "sb-er7-never"} {
+			if _, err := s.EraseDeletedSandbox(ctx, id); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("%s: erase: %v", id, err)
+			}
+			if _, err := s.DeletedSandboxTenant(ctx, id); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("%s: tenant: %v", id, err)
+			}
+		}
+		// Notes of keyed messages: said, not said, and the one of another sandbox.
+		notes := map[string]string{}
+		for key, note := range map[string]string{
+			"acme|POST /v1/sandboxes/" + sb + "/messages|said":     `{"run":"run_er7","how":"input","files":["uploads/` + secret + `"]}`,
+			"acme|POST /v1/sandboxes/" + sb + "/messages|unsaid":   `{"run":"","how":"","files":["uploads/` + secret + `"]}`,
+			"acme|POST /v1/sandboxes/" + silent + "/messages|kept": `{"run":"","how":"","files":["uploads/` + secret + `"]}`,
+		} {
+			res, _, err := s.ReserveIdempotent(ctx, key, "h")
+			mustDo(t, err)
+			mustDo(t, s.NoteKeyedSaid(ctx, res.Seed, note))
+			notes[key] = res.Seed
+		}
+		for _, id := range []string{sb, silent} {
+			mustDo(t, s.DeleteSandbox(ctx, id))
+			if tenant, err := s.DeletedSandboxTenant(ctx, id); err != nil || tenant != "acme" {
+				t.Fatalf("%s: tenant %q %v", id, tenant, err)
+			}
+		}
+		if left := traces(t, s, sb); len(left) != 4 {
+			t.Fatalf("before: %v", left)
+		}
+		evs, err := s.EraseDeletedSandbox(ctx, sb)
+		if err != nil || len(evs) != 1 || evs[0].Type != model.EventChatErased || evs[0].Tenant != "acme" || evs[0].Slug != "dev" {
+			t.Fatalf("erase: %+v %v", evs, err)
+		}
+		if evs, err := s.EraseDeletedSandbox(ctx, sb); err != nil || evs != nil {
+			t.Fatalf("again, unfinished: %+v %v", evs, err)
+		}
+		if n := eraseAll(t, s, Erasure{sb, EveryChat}, 2); n != 2 {
+			t.Fatalf("%d steps for 3 events by 2", n)
+		}
+		if evs, err := s.EraseDeletedSandbox(ctx, sb); err != nil || evs != nil {
+			t.Fatalf("again, done: %+v %v", evs, err)
+		}
+		if left := traces(t, s, sb); len(left) != 0 {
+			t.Fatalf("left %v", left)
+		}
+		if r, err := s.GetRun(ctx, "run_er7"); err != nil || r.Usage.InputTokens != 7 || r.Usage.CostUSD != 0.5 || r.Status != model.RunDone {
+			t.Fatalf("run %+v %v", r, err)
+		}
+		for key, seed := range notes {
+			_, note, err := s.KeyedResult(ctx, seed)
+			mustDo(t, err)
+			if kept := strings.Contains(note, secret); kept != strings.HasSuffix(key, "|kept") {
+				t.Fatalf("%s: %s", key, note)
+			}
+			if strings.HasSuffix(key, "|said") && saidRun(note) != "run_er7" {
+				t.Fatalf("the delivery is forgotten: %s", note)
+			}
+		}
+		if _, err := s.EraseDeletedSandbox(ctx, silent); err != nil {
+			t.Fatalf("a silent sandbox: %v", err)
+		}
+	})
+}
+
+// The notes of a chat go with it, those of another one stay.
+func TestNotesOfAnErasedChatLoseTheirFiles(t *testing.T) {
+	bothStores(t, func(t *testing.T, s Store) {
+		ctx := t.Context()
+		eraseSandbox(t, s, "sb-er8")
+		mustDo(t, s.CreateChat(ctx, &model.Chat{ID: "chat_er8", SandboxID: "sb-er8", CreatedAt: time.Now()}, 10))
+		mustDo(t, s.CreateRun(ctx, eraseRun("sb-er8", "run_er8", "chat_er8", model.RunDone)))
+		mustDo(t, s.CreateRun(ctx, eraseRun("sb-er8", "run_er8m", "", model.RunDone)))
+		seeds := map[string]string{}
+		for _, run := range []string{"run_er8", "run_er8m"} {
+			res, _, err := s.ReserveIdempotent(ctx, "acme|POST /v1/sandboxes/sb-er8/messages|"+run, "h")
+			mustDo(t, err)
+			mustDo(t, s.NoteKeyedSaid(ctx, res.Seed, `{"run":"`+run+`","how":"new","files":["uploads/`+secret+`"]}`))
+			seeds[run] = res.Seed
+		}
+		if _, err := s.EraseChat(ctx, "sb-er8", "chat_er8", true); err != nil {
+			t.Fatal(err)
+		}
+		eraseAll(t, s, Erasure{"sb-er8", "chat_er8"}, 100)
+		for run, seed := range seeds {
+			_, note, err := s.KeyedResult(ctx, seed)
+			if err != nil || saidRun(note) != run || strings.Contains(note, secret) != (run == "run_er8m") {
+				t.Fatalf("%s: %s %v", run, note, err)
+			}
+		}
+	})
+}

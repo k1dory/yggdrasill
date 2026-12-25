@@ -108,6 +108,7 @@ data:
       ready_timeout: 3m
       idle_check_every: 1m
       event_retention: 0s
+      deleted_conversations: keep
       partial_text: true
     files:
       max_file_bytes: 26214400
@@ -343,7 +344,7 @@ spec:
         app.kubernetes.io/version: "0.1.0"
         helm.sh/chart: agent-sandbox-0.1.0
       annotations:
-        checksum/config: 3912e1341f026f2d24c99ada6f2d56eb1d7a20aff9e953e959a813abe8c221b2
+        checksum/config: 7610fcccafed84ff14c716cd6d9bd57f8863a706b287004cd9687df848e6cfae
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
         prometheus.io/path: /metrics
