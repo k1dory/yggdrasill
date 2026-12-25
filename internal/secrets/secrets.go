@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"agent-sandbox/internal/model"
 )
 
 // ErrNotFound means the reference could not be resolved for this tenant.
@@ -54,6 +56,9 @@ func (f FileProvider) Get(_ context.Context, tenant, name string) (string, error
 	}
 	candidates := []string{}
 	if tenant != "" {
+		if err := model.CheckTenant(tenant); err != nil { // it is a directory's name here
+			return "", fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
 		candidates = append(candidates, filepath.Join(f.Dir, "tenants", tenant, name))
 	}
 	candidates = append(candidates, filepath.Join(f.Dir, "shared", name))

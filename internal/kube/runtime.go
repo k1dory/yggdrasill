@@ -21,13 +21,14 @@ import (
 
 	"agent-sandbox/internal/model"
 	"agent-sandbox/internal/orchestrator"
+	"agent-sandbox/internal/registrar"
 )
 
 // Labels placed on agent pods; the Registrar reads them back during bootstrap.
 const (
 	LabelSandbox = "agent-sandbox.io/sandbox"
 	LabelSlug    = "agent-sandbox.io/slug"
-	LabelTenant  = "agent-sandbox.io/tenant"
+	LabelTenant  = "agent-sandbox.io/tenant" // registrar.TenantLabel
 	LabelRole    = "agent-sandbox.io/role"
 )
 
@@ -251,7 +252,7 @@ func podName(sb *model.Sandbox) string { return objectName("agent-", sb) }
 
 func (r *Runtime) labels(sb *model.Sandbox) map[string]string {
 	return map[string]string{
-		LabelSandbox: sb.ID, LabelSlug: sb.Slug, LabelTenant: sb.Tenant, LabelRole: "agent",
+		LabelSandbox: sb.ID, LabelSlug: sb.Slug, LabelTenant: registrar.TenantLabel(sb.Tenant), LabelRole: "agent",
 		"app.kubernetes.io/name": "agent-sandbox", "app.kubernetes.io/component": "agent",
 	}
 }

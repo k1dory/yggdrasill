@@ -3,7 +3,7 @@
 //
 //	spiffe://sandbox/agent/{slug}/{n}
 //	spiffe://sandbox/sandbox/{sandbox_id}
-//	spiffe://sandbox/tenant/{tenant}
+//	spiffe://sandbox/tenant/{tenant}       (percent-encoded: one segment whatever it holds)
 //	spiffe://sandbox/grant/admin        (only when the admin created the sandbox for a slug
 //	                                     the tenant does not own; see policy.Set.Revoked)
 package identity
@@ -49,7 +49,9 @@ func (id Identity) URIs() []*url.URL {
 		out = append(out, mk("/sandbox/"+id.SandboxID))
 	}
 	if id.Tenant != "" {
-		out = append(out, mk("/tenant/"+id.Tenant))
+		u := mk("/tenant/" + id.Tenant)
+		u.RawPath = "/tenant/" + url.PathEscape(id.Tenant)
+		out = append(out, u)
 	}
 	if id.AdminGrant {
 		out = append(out, mk("/grant/admin"))
@@ -64,7 +66,14 @@ func FromURIs(uris []*url.URL) (*Identity, error) {
 		if u.Scheme != "spiffe" || u.Host != TrustDomain {
 			continue
 		}
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		// Split as it is written: a "/" inside a value is encoded, and does not end it.
+		parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+		for i := range parts {
+			var err error
+			if parts[i], err = url.PathUnescape(parts[i]); err != nil {
+				return nil, fmt.Errorf("bad escape in %s", u)
+			}
+		}
 		switch {
 		case len(parts) == 3 && parts[0] == "agent":
 			n, err := strconv.Atoi(parts[2])

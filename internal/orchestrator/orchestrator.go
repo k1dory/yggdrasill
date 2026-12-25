@@ -227,6 +227,9 @@ var (
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// maxOwner is the length of an owner in bytes: it is in an index of the store.
+const maxOwner = 1024
+
 // errAlreadyStarted is startPod's internal signal that the pod is already up or coming up.
 var errAlreadyStarted = errors.New("already started")
 
@@ -302,14 +305,23 @@ func (o *Orchestrator) create(ctx context.Context, req CreateRequest) (*model.Sa
 	if !slugRe.MatchString(req.Slug) {
 		return nil, fmt.Errorf("%w: slug must match %s", ErrBadRequest, slugRe)
 	}
+	if strings.HasSuffix(req.Slug, "-") { // it labels the pod
+		return nil, fmt.Errorf("%w: slug must not end with \"-\"", ErrBadRequest)
+	}
 	if !slugRe.MatchString(req.Name) {
 		return nil, fmt.Errorf("%w: name must match %s", ErrBadRequest, slugRe)
 	}
 	if req.Owner == "" {
 		return nil, fmt.Errorf("%w: owner is required", ErrBadRequest)
 	}
+	if len(req.Owner) > maxOwner {
+		return nil, fmt.Errorf("%w: owner is over %d bytes", ErrBadRequest, maxOwner)
+	}
 	if req.Tenant == "" {
 		req.Tenant = req.Owner
+	}
+	if err := model.CheckTenant(req.Tenant); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
 	adminGrant := false
 	if o.Policies != nil && !o.Policies.AllowedFor(req.Slug, req.Tenant) {

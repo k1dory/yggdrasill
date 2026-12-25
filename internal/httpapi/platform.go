@@ -400,6 +400,13 @@ func (p *Platform) auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		refund()
+		if !pr.admin() {
+			// Known, but not one the platform can work for: another token of the same kind does not help.
+			if err := model.CheckTenant(pr.Tenant); err != nil {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("token: %w", err))
+				return
+			}
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, *pr)))
 	}
 }
@@ -428,6 +435,13 @@ func scopeTenant(w http.ResponseWriter, r *http.Request, requested string, requi
 	}
 	pr := principalOf(r)
 	if pr.admin() {
+		// Reading and deleting stay open for what an earlier release let in.
+		if requested != "" && r.Method != http.MethodGet && r.Method != http.MethodDelete {
+			if err := model.CheckTenant(requested); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return "", false
+			}
+		}
 		return requested, true
 	}
 	if requested != "" && requested != pr.Tenant {
