@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ type drafts struct {
 	wake   chan struct{}
 
 	mu   sync.Mutex
+	turn int // the run's turn in progress
 	n    int
 	key  string // of the message being written, "" for none
 	kind string
@@ -51,7 +51,7 @@ func (d *drafts) add(kind, chunk string) {
 	d.mu.Lock()
 	if d.key == "" {
 		d.n++
-		d.key, d.kind = fmt.Sprintf("%s-%d", d.prefix, d.n), kind
+		d.key, d.kind = harness.DraftKey(d.prefix, d.turn, d.n), kind
 	}
 	if room := harness.MaxDraft - len(d.text); room > 0 {
 		r := []rune(chunk)
@@ -59,6 +59,16 @@ func (d *drafts) add(kind, chunk string) {
 	}
 	d.mu.Unlock()
 	d.nudge()
+}
+
+// inTurn says which turn the messages from here on are written in.
+func (d *drafts) inTurn(n int) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.turn = n
+	d.mu.Unlock()
 }
 
 func (d *drafts) nudge() {

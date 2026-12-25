@@ -4109,8 +4109,22 @@ components:
         message_id: { type: string, description: "On a user turn sent with POST /messages: the message" }
         state: { type: string, enum: [waiting, taken, cancelled, failed], description: "With message_id: what became of it when the turn was read (SentMessage)" }
         client: { type: object, additionalProperties: { type: string }, description: "With message_id: the client's label" }
+        turn: { $ref: "#/components/schemas/MessageTurn" }
         message_key: { type: string, description: "On an assistant turn whose text was streamed while it was written (MessagePartial): the turn replaces the draft with this key" }
         data: { type: object, additionalProperties: true, description: "request, resolved, commands: the runner's line (acp.request with request {request_id, kind, title, message, options[], schema, url} and diffs[]; acp.request_resolved {request_id, outcome, by}; acp.commands {commands[{name, description, hint}]}); on a system turn acp.session_reset {previous_session_id, session_id, text}: the earlier session could not be continued, or acp.undelivered {outcome, messages, text}: turns (their ids) the agent did not get (unprocessed) or may not have (unconfirmed), or acp.model {model, outcome, error, messages, text}: the agent changed its model (selected) or could not (refused: these turns, or the run's own task, were not processed); with tools=full on a tool or tool_update turn {type: acp.tool_call | acp.tool_update, tool_call_id, title, kind, status, input, output, locations[{path, line}], input_truncated, output_truncated, diffs[]}, or {type: tools, calls[]} when one line carries several; docs/chat-and-files.md" }
+    MessageTurn:
+      type: object
+      description: |
+        The agent's turn, from a prompt to the end of its answer, that a line of the agent's output
+        belongs to: on everything written during it (assistant, tool, tool_update, request, resolved,
+        commands, system, and with raw=true log, so also acp.turn_start and acp.turn_end). A run has
+        several, one after another. Absent: written between two turns, by a harness that is not ACP or
+        by a runner of an older release; what it answers is then not known.
+      required: [n, message_ids]
+      properties:
+        n: { type: integer, minimum: 1, description: "The turns of the run (run_id), from 1" }
+        message_ids: { type: array, items: { type: string }, description: "The messages (message_id) it answers, as far as is known by this line: a message sent during the turn may join it, and is then named from there on. Empty: none that has an id (sent with POST /runs or /input), or an interrupted turn that did not say. The messages of one turn may be answered further in the next, when the runner had the agent go on" }
+        resumes: { type: string, description: "The run a rollout interrupted: this turn goes on with the one it was in, and message_ids are of that one" }
     SentMessage:
       type: object
       required: [message_id, state, run_id, created_at]
@@ -4135,6 +4149,7 @@ components:
         kind: { type: string, enum: [message, thought] }
         offset: { type: integer }
         text: { type: string }
+        turn_n: { type: integer, description: "The turn of the run it is written in (MessageTurn.n); absent: not known. The messages it answers are on the turns of the conversation with the same run_id and n" }
         done: { type: boolean, description: "Nothing is being written any more: drop the draft. Its finished turn, if there is one, came before this" }
     FSRequest:
       type: object

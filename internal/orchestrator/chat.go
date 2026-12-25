@@ -359,14 +359,23 @@ func (o *Orchestrator) Conversation(ctx context.Context, sandboxID string, after
 		return nil, after, err
 	}
 	runs := map[string]*model.Run{}
+	turns := map[int64]*harness.Turn{}
 	next = after
 	for _, e := range evs {
 		next = e.ID
 		if m, ok := o.message(ctx, *e, runs, v); ok {
 			msgs = append(msgs, m)
+			if e.Type == model.EventRunOutput {
+				if t := harness.TurnOf(e.Data); t != nil {
+					turns[e.ID] = t
+				}
+			}
 		}
 	}
 	if err := o.nameMessages(ctx, sandboxID, msgs); err != nil {
+		return nil, after, err
+	}
+	if err := o.nameTurns(ctx, sandboxID, msgs, turns); err != nil {
 		return nil, after, err
 	}
 	if len(evs) < limit {

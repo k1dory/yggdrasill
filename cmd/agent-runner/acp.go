@@ -111,16 +111,17 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 		defer outputDone.Done()
 		spool.read(errR, nil)
 	}()
-	emit := spool.emit
+	marks := &turnMarks{}
+	emit := func(line string) { spool.emit(marks.stamp(line)) }
 
 	// The agent's notices and compaction updates are asked for by the wire (the SDK cannot) and
 	// told apart from the SDK's own updates in their place in the stream (Classify): the client
 	// has the wire before the connection delivers anything.
 	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
-	cl := &acpClient{emit: emit, permissions: profiled.permissions, gate: profiled.gate, files: profiled.files, instructionsDelivered: delivered,
+	cl := &acpClient{emit: emit, marks: marks, permissions: profiled.permissions, gate: profiled.gate, files: profiled.files, instructionsDelivered: delivered,
 		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), tools: newToolIO(env), drafts: newDrafts(), wire: wire, systemPrompt: wire.SystemPrompt,
 		pending: acpx.NewPending(), askTimeout: profiled.askTimeout,
-		resumePrompt: envValue(env, "SANDBOX_RESUME_PROMPT"), emitRequest: spool.emitKept,
+		resumePrompt: envValue(env, "SANDBOX_RESUME_PROMPT"), emitRequest: func(line string) bool { return spool.emitKept(marks.stamp(line)) },
 		abort: func() {
 			_ = signalGroup(cmd, syscall.SIGKILL)
 			_ = stdin.Close()
@@ -540,6 +541,7 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 				notice("steering: %v: the message waits for the turn to end", err)
 				return false
 			case out == acpx.SteerInjected:
+				cl.marks.join(inputs.heldID())
 				// Which message it is, for a client telling turns apart: the input's fingerprint
 				// (the first 16 hex of its sha256, as the input event carries the text).
 				notice("the message joined the turn in progress (steering) [input sha256:%s]", inputFingerprint(text))
@@ -567,9 +569,14 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 	turnTimeout := acpTurnTimeout()
 	cl.noteFiles(harness.AttachedUploads(prompt))
 	goneOn := 0 // turns in a row that ended on a refusal of the runner's own
+	turn := taskTurn(run)
 	for {
 		cl.takeRefusal() // one of an earlier turn says nothing about this one
 		inputs.turnFor(models.now)
+		if n := cl.marks.begin(turn); n > 0 {
+			cl.drafts.inTurn(n)
+			emit(harness.ACPLine{Type: harness.ACPTurnStart}.String())
+		}
 		inputs.setTurn(true)
 		turnCtx, endTurn := context.WithTimeout(ctx, turnTimeout)
 		release := cl.guard(turnCtx)
@@ -597,10 +604,13 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 			notice("acp session/prompt: %v", err)
 			return 1
 		}
+		// A message the agent is being offered may have joined the turn: the end names it then.
+		inputs.settleSteer(ctx)
 		if line, ok := usage.turn(resp.Usage); ok {
 			emit(line)
 		}
 		emit(harness.ACPLine{Type: harness.ACPTurnEnd, StopReason: string(resp.StopReason)}.String())
+		cl.marks.end()
 		// OpenCode 2 ends a turn as cancelled when a permission request was refused: the turn is
 		// over, the session and the conversation are not. Any other cancellation ends the run.
 		if resp.StopReason == acp.StopReasonCancelled && (ctx.Err() != nil || overran || !cl.takeRefusal()) {
@@ -608,7 +618,7 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 		}
 		if why := cl.takeStopped(); why != "" && resp.StopReason == acp.StopReasonCancelled && goneOn < maxGoOn && inputs.waiting() == 0 {
 			goneOn++
-			prompt = why + goOn
+			prompt = why + goOn // for the same messages
 			continue
 		}
 		goneOn = 0
@@ -624,7 +634,7 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 		// A message that waited for this turn is a new turn: the idle clock stops until it ends.
 		chat.sent()
 		cl.noteFiles(harness.AttachedUploads(next.text))
-		prompt = escapeACPPrompt(next.text, cl.isCommand)
+		prompt, turn = escapeACPPrompt(next.text, cl.isCommand), harness.Turn{Inputs: next.ids()}
 	}
 }
 
@@ -716,7 +726,7 @@ func escapeACPPrompt(text string, isCommand func(string) bool) string {
 // instructions ahead of the task; a loaded one already has them. A run that resumes an interrupted one (a rollout) continues it.
 func firstPrompt(run *model.Run, fresh bool, instructions, resumePrompt string, isCommand func(string) bool) string {
 	task := run.Task
-	if run.ResumeOf != "" && run.Mode != model.RunMessage {
+	if resumesTurn(run) {
 		task = resumePrompt
 		if task == "" {
 			task = defaultResumePrompt
@@ -792,6 +802,7 @@ type promptQueue struct {
 	steerBusy bool            // the worker is running
 	steerHeld bool            // the worker holds a message neither taken by the turn nor queued yet
 	steerID   int64           // the last one it held
+	steered   chan struct{}   // closed when it is known what became of the held one
 	// onReply takes a person's answer to a request of the agent (a reply input event).
 	onReply func(data string)
 	// onClose runs when the input closes: what waits on a person is given up.
@@ -883,12 +894,13 @@ func (q *promptQueue) steerAll() {
 		}
 		m := q.steering[0]
 		q.steering = q.steering[1:]
-		q.steerHeld, q.steerID = true, m.id
+		q.steerHeld, q.steerID, q.steered = true, m.id, make(chan struct{})
 		inTurn := q.inTurn && m.model == q.model
 		q.mu.Unlock()
 		taken := !failed && inTurn && q.steer(m.text)
 		q.mu.Lock()
 		q.steerHeld = false
+		close(q.steered)
 		if taken {
 			q.mu.Unlock()
 			continue
@@ -897,6 +909,28 @@ func (q *promptQueue) steerAll() {
 		q.queue = append(q.queue, m)
 		q.signal()
 		q.mu.Unlock()
+	}
+}
+
+// heldID is the event of the message the steering worker holds.
+func (q *promptQueue) heldID() int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.steerID
+}
+
+// settleSteer waits until it is known whether the turn took the message that is offered to it, at
+// most steerTimeout.
+func (q *promptQueue) settleSteer(ctx context.Context) {
+	q.mu.Lock()
+	held, done := q.steerHeld, q.steered
+	q.mu.Unlock()
+	if !held {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -965,7 +999,8 @@ func (q *promptQueue) nextMessage(ctx context.Context) (promptMessage, bool) {
 // (the client capabilities say so), so those methods are never called by a conforming agent.
 type acpClient struct {
 	emit        func(string)
-	permissions string // harness.PermissionsAllow (default) or PermissionsDeny
+	marks       *turnMarks // names the turn on what emit and emitRequest write
+	permissions string     // harness.PermissionsAllow (default) or PermissionsDeny
 	// systemPrompt reports whether the agent takes the client's system prompt (acpx.Wire); nil:
 	// it does not.
 	systemPrompt func() bool
