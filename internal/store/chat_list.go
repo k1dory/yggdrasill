@@ -96,7 +96,8 @@ func chatListQuery(f ChatFilter) (string, []any) {
 			COALESCE((SELECT id FROM runs WHERE sandbox_id = a.sandbox_id AND chat_id = a.chat_id AND status = 'running' LIMIT 1), ''),
 			EXISTS (SELECT 1 FROM runs WHERE sandbox_id = a.sandbox_id AND chat_id = a.chat_id AND status = 'queued'),
 			(SELECT count(*) FROM messages m JOIN runs r ON r.id = m.run_id
-				WHERE m.sandbox_id = a.sandbox_id AND m.chat_id = a.chat_id AND m.state IN ('waiting', 'recalled') AND r.status IN ('queued', 'running'))
+				WHERE m.sandbox_id = a.sandbox_id AND m.chat_id = a.chat_id AND m.state IN ('waiting', 'recalled') AND r.status IN ('queued', 'running')
+				AND ` + handedSQL + ` IS NOT TRUE)
 		FROM (SELECT a.sandbox_id, a.chat_id, a.last_activity, a.last_run, s.status
 			FROM chat_activity a JOIN sandboxes s ON s.id = a.sandbox_id
 			WHERE ` + strings.Join(conds, " AND ") + `
@@ -233,7 +234,7 @@ func (m *Memory) chatStateLocked(sb *model.Sandbox, c *model.ChatState) {
 		c.PendingRequest = open[0]
 	}
 	for _, s := range m.messages {
-		if s.SandboxID == sb.ID && s.ChatID == c.ID && (s.State == model.MessageWaiting || s.State == model.MessageRecalled) {
+		if s.SandboxID == sb.ID && s.ChatID == c.ID && (s.State == model.MessageWaiting || s.State == model.MessageRecalled) && !m.handedLocked(s) {
 			c.Waiting++
 		}
 	}

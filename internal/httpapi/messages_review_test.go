@@ -30,6 +30,7 @@ func TestTheQueueUnderARunnerThatDoesNotSayWhatWasTaken(t *testing.T) {
 			last := p.post1(t, fields{"text": "the 51st"})
 			p.state(t, last.MessageID, "waiting")
 			p.state(t, first, "taken")
+			p.wantChats(t, "handed out", `main working "" 1`)
 			for _, m := range p.messages(t) {
 				if m.MessageID == first && m.State != "taken" {
 					t.Fatalf("the turn says %+v", m)
