@@ -540,7 +540,7 @@ func (m *Memory) ListRuns(_ context.Context, sandboxID string) ([]*model.Run, er
 	return m.runsOf(sandboxID), nil
 }
 
-func (m *Memory) AppendQueuedTask(_ context.Context, runID, text string) (*model.Run, error) {
+func (m *Memory) AppendQueuedTask(_ context.Context, runID, text string, said *KeyedSaid) (*model.Run, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.runs[runID]
@@ -549,6 +549,9 @@ func (m *Memory) AppendQueuedTask(_ context.Context, runID, text string) (*model
 	}
 	if r.Status != model.RunQueued {
 		return nil, ErrConflict
+	}
+	if err := m.noteSaidLocked(said, ""); err != nil {
+		return nil, err
 	}
 	r.Task += text
 	return cloneRun(r), nil
@@ -2207,10 +2210,7 @@ func (m *Memory) KeyedResult(_ context.Context, seed string) (string, string, er
 func (m *Memory) NoteKeyedSaid(_ context.Context, seed, said string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if v := m.idemBySeed(seed); v != nil {
-		v.keyedSaid = said
-	}
-	return nil
+	return m.noteSaidLocked(&KeyedSaid{Seed: seed, Note: said}, saidRun(said))
 }
 
 func (m *Memory) CreateKeyedRun(_ context.Context, r *model.Run, e *model.Event) error {

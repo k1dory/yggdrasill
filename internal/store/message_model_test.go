@@ -21,7 +21,7 @@ func TestModelsOfRunsAndMessages(t *testing.T) {
 		if got, err := s.ClaimRun(ctx, r.ID, time.Now(), "", RunStamp{SwitchesModel: true}); err != nil || got.RequestedModel != "big" || !got.SwitchesModel {
 			t.Fatalf("claimed %+v %v", got, err)
 		}
-		if err := s.AppendRunInput(ctx, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventInput, Data: "x", Model: "big"}); err != nil {
+		if err := s.AppendRunInput(ctx, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventInput, Data: "x", Model: "big"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		evs, err := s.QueryEvents(ctx, Filter{SandboxID: r.SandboxID, RunID: r.ID, Types: []string{model.EventInput}})
