@@ -77,6 +77,11 @@ func leftBy(r *model.Run, input []*model.Event, carry bool, unstarted []int64) (
 // settleLeaving settles r together with what it leaves behind. s.Events come first, then what the
 // conversation says of the messages, run.finished, and the next run's run.queued.
 func (o *Orchestrator) settleLeaving(ctx context.Context, r *model.Run, s store.Settle, carry bool) (*model.Run, error) {
+	return o.settleThen(ctx, r, s, carry, nil)
+}
+
+// settleThen is settleLeaving that queues one more run behind those: then of the settled run and them.
+func (o *Orchestrator) settleThen(ctx context.Context, r *model.Run, s store.Settle, carry bool, then func(r *model.Run, before []*model.Run) *model.Run) (*model.Run, error) {
 	sb, err := o.Store.GetSandbox(ctx, r.SandboxID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
@@ -104,6 +109,9 @@ func (o *Orchestrator) settleLeaving(ctx context.Context, r *model.Run, s store.
 			l = leftBy(r, input, carry, unstarted)
 		}
 		*s.Messages = l.messages
+		if then != nil && !gone {
+			l.next = append(l.next, then(r, l.next))
+		}
 		evs = append(l.lines, &model.Event{SandboxID: r.SandboxID, RunID: r.ID, Type: model.EventRunDone, Data: string(s.To)})
 		for _, next := range l.next {
 			evs = append(evs, queuedEvent(next))

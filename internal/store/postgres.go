@@ -2296,12 +2296,21 @@ func (p *Postgres) SettleRunWithEvents(ctx context.Context, s Settle) (*model.Ru
 			// FOR SHARE: a transition of the sandbox (a wake) waits for this commit.
 			var status model.SandboxStatus
 			var rev int64
-			err := tx.QueryRow(ctx, `SELECT status, revision FROM sandboxes WHERE id=$1 FOR SHARE`, f.ID).Scan(&status, &rev)
+			lock := "SHARE"
+			if s.MoveTo != "" {
+				lock = "NO KEY UPDATE"
+			}
+			err := tx.QueryRow(ctx, `SELECT status, revision FROM sandboxes WHERE id=$1 FOR `+lock, f.ID).Scan(&status, &rev)
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && (status != f.Status || f.Revision != 0 && rev != f.Revision) {
 				return ErrFenced
 			}
 			if err != nil {
 				return err
+			}
+			if s.MoveTo != "" {
+				if _, err := tx.Exec(ctx, `UPDATE sandboxes SET status=$2, error='', revision=revision+1 WHERE id=$1`, f.ID, s.MoveTo); err != nil {
+					return err
+				}
 			}
 		}
 		r, err := scanRun(tx.QueryRow(ctx, `UPDATE runs SET status=$3, exit_code=$4, finished_at=$5,

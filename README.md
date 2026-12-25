@@ -165,8 +165,8 @@ The reconciler (leader replica, every `idle_check_every`) checks that every runn
 has a live pod. A pod that was evicted, killed or crashed makes its run `failed` with the reason in
 the run output and a `run.finished` event, retires the identity and puts the sandbox in `error`
 with the reason; `wake` starts a fresh pod. Runs that wait in such a sandbox, also those accepted
-before the loss was noticed, do not stay queued: the reconciler starts a pod for them, at most once
-for the same work unless a run got going since, and otherwise fails them with the reason (also when
+before the loss was noticed, do not stay queued: the reconciler starts a pod for them, once
+for the same work (once more when no pod could be created) unless a run got going since, and otherwise fails them with the reason (also when
 `max_awake` leaves no room for `ready_timeout`). A sandbox put to sleep is left asleep; only work that
 came after the stop began starts it. A run marked running while its sandbox has no pod is
 failed the same way. The runner retries `/finish` with backoff until the control plane

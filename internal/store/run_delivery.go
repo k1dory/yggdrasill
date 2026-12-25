@@ -150,6 +150,8 @@ type Settle struct {
 	// change of the sandbox until the commit. A stop cancels the run of the pod it stopped,
 	// never that of a replacement another replica started after finishing the stop.
 	Sandbox *SandboxFence
+	// MoveTo, with Sandbox: the status the sandbox goes to in the same write.
+	MoveTo model.SandboxStatus
 }
 
 // SandboxFence is a sandbox as a writer observed it: its status, and its revision unless 0.

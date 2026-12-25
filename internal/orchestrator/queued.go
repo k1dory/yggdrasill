@@ -19,7 +19,8 @@ import (
 //
 // What keeps a pod that dies every time from being started in a circle: a start (the status waking)
 // is owed only to a message that came after the last one, or when a run got going since. So each
-// automatic start needs either new work or a queued run used up.
+// automatic start needs either new work or a queued run used up. A start that did not get as far as a
+// pod is tried once more.
 
 // maxServing bounds the sandboxes started at once for the runs that wait in them: a lost node takes
 // many pods with it, and a start waits for the old pod to go.
@@ -96,7 +97,8 @@ func (o *Orchestrator) startOrFailQueued(ctx context.Context, id string) error {
 // without a pod for longer than a start may take: what is left from long ago (the control plane was
 // away, the quota stayed full) is not executed out of the blue.
 func (o *Orchestrator) owedStart(ctx context.Context, sb *model.Sandbox, runs []*model.Run) (bool, error) {
-	var last, waking, stopping model.Event // the latest status, and the latest of these two
+	var last, before, waking, stopping model.Event // the latest status, the latest two starts, the latest stop
+	ran := false                                   // the latest start brought the pod up
 	for {
 		evs, err := o.Store.QueryEvents(ctx, store.Filter{SandboxID: sb.ID, Types: []string{model.EventStatus}, AfterID: last.ID, Limit: 500})
 		if err != nil {
@@ -105,7 +107,9 @@ func (o *Orchestrator) owedStart(ctx context.Context, sb *model.Sandbox, runs []
 		for _, e := range evs {
 			switch last = *e; model.SandboxStatus(e.Data) {
 			case model.StatusWaking:
-				waking = *e
+				before, waking, ran = waking, *e, false
+			case model.StatusRunning:
+				ran = true
 			case model.StatusStopping:
 				stopping = *e
 			}
@@ -117,9 +121,12 @@ func (o *Orchestrator) owedStart(ctx context.Context, sb *model.Sandbox, runs []
 	if last.Data == string(sb.Status) && time.Since(last.At) > o.Cfg.ReadyTimeout {
 		return false, nil
 	}
-	if stopping.ID > waking.ID && sb.DesiredVersion == "" {
+	if stopping.ID > waking.ID {
 		// Somebody stopped it: only what was said after that starts it again.
 		return slices.ContainsFunc(runs, func(r *model.Run) bool { return r.CreatedAt.After(stopping.At) }), nil
+	}
+	if !ran && sb.PodName == "" {
+		waking = before // it did not get to a pod (the replica died, the cluster refused): once more
 	}
 	if slices.ContainsFunc(runs, func(r *model.Run) bool { return r.CreatedAt.After(waking.At) }) {
 		return true, nil // its event may still be on its way

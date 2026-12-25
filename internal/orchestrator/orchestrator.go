@@ -818,25 +818,30 @@ func (o *Orchestrator) sleep(ctx context.Context, id string, force bool) (*model
 	}
 	// Without force, "no run in progress" is decided under the claim lock, together with the move
 	// to stopping (see stopPodIf).
-	return o.stopPodIf(ctx, id, model.StatusSleeping, !force, false)
+	return o.stopPodIf(ctx, id, model.StatusSleeping, !force)
 }
 
 // stopPod takes a pod down whatever it is executing; see stopPodIf.
 func (o *Orchestrator) stopPod(ctx context.Context, id string, final model.SandboxStatus) (*model.Sandbox, error) {
-	return o.stopPodIf(ctx, id, final, false, false)
+	return o.stopPodIf(ctx, id, final, false)
 }
 
 // stopPodIf takes a pod down (status stopping → final), retires its identity and cancels a run
 // that was executing. final is sleeping, or waking when a new pod follows at once. With idle,
-// the stop happens only while no run executes (errRunInProgress otherwise). With interrupt the run
-// is cancelled, and its runner told, before the pod is deleted rather than after.
-func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.SandboxStatus, idle, interrupt bool) (*model.Sandbox, error) {
+// the stop happens only while no run executes (errRunInProgress otherwise).
+func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.SandboxStatus, idle bool) (*model.Sandbox, error) {
 	// Only a sandbox that has (or is getting) a pod can be stopped, and only by one writer: a
 	// second stopper, or a stop racing a sleep on another replica, gets ErrConflict here.
 	sb, err := o.toStopping(ctx, id, idle)
 	if err != nil {
 		return nil, stopNotBegun{err}
 	}
+	return o.finishStop(ctx, sb, final)
+}
+
+// finishStop is the rest of a stop once sb is stopping (stopPodIf, interruptRun).
+func (o *Orchestrator) finishStop(ctx context.Context, sb *model.Sandbox, final model.SandboxStatus) (*model.Sandbox, error) {
+	id := sb.ID
 	o.mu.Lock()
 	o.stopping[id] = true
 	o.mu.Unlock()
@@ -845,11 +850,6 @@ func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.San
 	// up must not leave the pod running behind a record that says stopping.
 	ctx, cancel := o.detached(ctx)
 	defer cancel()
-	if interrupt {
-		if err := o.cancelRunning(ctx, id, sb, &model.Event{SandboxID: id, Type: model.EventRunCancel}); err != nil {
-			o.Log.Error("interrupt run", "component", "orchestrator", "kind", "stop", "sandbox_id", id, "err", err) // cancelled below
-		}
-	}
 	if err := o.Runtime.DeletePod(ctx, sb); err != nil {
 		o.fail(ctx, id, model.StatusStopping, "delete pod: "+err.Error())
 		return nil, fmt.Errorf("%w: delete pod: %v", ErrRuntime, err)
@@ -869,7 +869,7 @@ func (o *Orchestrator) stopPodIf(ctx context.Context, id string, final model.San
 	}
 	// Only out of stopping: a Delete that moved the sandbox to deleting meanwhile must keep it
 	// there (its retry depends on it), and a reconciler that already settled it has done this.
-	sb, err = o.setStatusFrom(ctx, id, []model.SandboxStatus{model.StatusStopping}, final, func(s *model.Sandbox) { s.PodName, s.IP = "", "" })
+	sb, err := o.setStatusFrom(ctx, id, []model.SandboxStatus{model.StatusStopping}, final, func(s *model.Sandbox) { s.PodName, s.IP = "", "" })
 	if errors.Is(err, ErrConflict) {
 		if cur, gerr := o.Store.GetSandbox(ctx, id); gerr == nil && cur.Status == final {
 			return cur, nil
@@ -933,7 +933,7 @@ func (o *Orchestrator) detached(ctx context.Context) (context.Context, context.C
 // cancelled just the same.
 //
 // The messages the run accepted and its agent never got go to the next run (leftBy).
-func (o *Orchestrator) cancelRunning(ctx context.Context, id string, fence *model.Sandbox, before ...*model.Event) error {
+func (o *Orchestrator) cancelRunning(ctx context.Context, id string, fence *model.Sandbox) error {
 	r, err := o.Store.RunningRun(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -943,11 +943,8 @@ func (o *Orchestrator) cancelRunning(ctx context.Context, id string, fence *mode
 	}
 	// The status and run.finished are one write: a crash between them cannot leave a cancelled
 	// run that its watchers never see end.
-	for _, e := range before {
-		e.RunID = r.ID
-	}
 	settle := store.Settle{RunID: r.ID, From: []model.RunStatus{model.RunRunning},
-		To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: time.Now(), Events: before}
+		To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: time.Now()}
 	if fence != nil {
 		settle.Sandbox = &store.SandboxFence{ID: fence.ID, Status: fence.Status}
 	}
@@ -1499,7 +1496,7 @@ func (o *Orchestrator) applyPending(ctx context.Context, id string) {
 		return
 	}
 	o.Log.Info("applying deferred rollout", "id", id, "from", sb.AgentVersion, "to", sb.DesiredVersion)
-	if _, err := o.stopPodIf(ctx, id, model.StatusWaking, true, false); err != nil && !errors.Is(err, ErrConflict) {
+	if _, err := o.stopPodIf(ctx, id, model.StatusWaking, true); err != nil && !errors.Is(err, ErrConflict) {
 		o.Log.Error("deferred rollout", "component", "orchestrator", "kind", "rollout", "sandbox_id", id, "err", err)
 	}
 }
@@ -1531,6 +1528,9 @@ func (o *Orchestrator) CancelRun(ctx context.Context, sandboxID, runID string) (
 		return r, nil
 	case model.RunCancelled:
 		// A repeated cancel delivers the command again if the first never got it out.
+		if err := o.cancelResumed(ctx, r); err != nil {
+			return r, err
+		}
 		return r, o.EnsureCancelDelivered(ctx, r)
 	}
 	// The status and the command the runner acts on are one write: a cancelled run always
@@ -1546,7 +1546,7 @@ func (o *Orchestrator) CancelRun(ctx context.Context, sandboxID, runID string) (
 			return o.CancelRun(ctx, sandboxID, runID)
 		}
 		if gerr == nil && cur.Status == model.RunCancelled {
-			gerr = o.EnsureCancelDelivered(ctx, cur)
+			return o.CancelRun(ctx, sandboxID, runID)
 		}
 		return cur, gerr
 	}
@@ -1716,7 +1716,7 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 	}
 	if err != nil {
 		// Idle when read; the restart decides again, under the claim lock, before it stops anything.
-		_, err := o.stopPodIf(ctx, sb.ID, model.StatusWaking, true, false)
+		_, err := o.stopPodIf(ctx, sb.ID, model.StatusWaking, true)
 		var notBegun stopNotBegun
 		if !errors.Is(err, errRunInProgress) && errors.As(err, &notBegun) {
 			// Nothing was stopped (the locked re-check could not read the runs, or another writer
@@ -1744,27 +1744,19 @@ func (o *Orchestrator) rolloutOne(ctx context.Context, sb *model.Sandbox, versio
 		item.Reason = "run in progress; applied when it finishes"
 		return item
 	}
-	// Forced: interrupt, replace the pod, then queue the continuation. The order matters: the
-	// resume run is created only after the old pod's identity is retired, so the dying runner
-	// cannot claim it. The run that carries the messages the interrupted one never took is queued
-	// with the interruption, once the sandbox is stopping: NextRun refuses claims then.
-	if _, err := o.stopPodIf(ctx, sb.ID, model.StatusWaking, false, true); err != nil {
-		item.Reason = "restart failed: " + err.Error()
-		var notBegun stopNotBegun
-		if errors.As(err, &notBegun) {
-			// Nothing was interrupted: the desired version stays set, applied when running and idle.
-			record(model.RolloutDeferred, r.ID, "")
-			return item
-		}
+	// Forced: the run is interrupted, its continuation queued and the sandbox stopping in one write;
+	// then the pod is replaced. NextRun refuses claims until the new one runs.
+	stopping, resumeID, err := o.interruptRun(ctx, r, resume)
+	if err != nil {
+		// Nothing was interrupted (the run ended by itself or by a person, the store did not answer):
+		// the desired version stays set, applied when running and idle.
+		record(model.RolloutDeferred, r.ID, "")
+		item.Reason = "restart not begun: " + err.Error() + "; applied when the sandbox is running and idle"
+		return item
 	}
-	var resumeID string
-	if resume {
-		nr, err := o.queueRun(ctx, sb.ID, &model.Run{Task: r.Task, ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID, RequestedModel: o.lastModel(ctx, r), Settings: r.Settings})
-		if err != nil {
-			item.Reason = strings.TrimSpace(item.Reason + " resume run not queued: " + err.Error())
-		} else {
-			resumeID = nr.ID
-		}
+	if _, err := o.finishStop(ctx, stopping, model.StatusWaking); err != nil {
+		item.Reason = "restart failed: " + err.Error()
+		o.serveQueued(context.WithoutCancel(ctx), sb.ID)
 	}
 	record(model.RolloutForced, r.ID, resumeID)
 	return item

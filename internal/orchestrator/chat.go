@@ -162,7 +162,9 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		}
 	}
 	if active != nil && !o.streamsInput(sb) {
-		if newest.Status == model.RunQueued && newest.RequestedModel == requested && newest.Settings.Same(settings) {
+		// The runner has a run that resumes an interrupted one told to go on, not its task: what is
+		// added to that would not be read.
+		if newest.Status == model.RunQueued && newest.Mode != model.RunResume && newest.RequestedModel == requested && newest.Settings.Same(settings) {
 			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files), inTask(msg, text))
 			if err == nil {
 				o.Touch(ctx, sandboxID)
