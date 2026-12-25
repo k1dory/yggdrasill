@@ -457,7 +457,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 			return err
 		}
 	}
-	az := &authz.Handler{Policies: services.Guard, Secrets: secretProvider, Checker: reg, Toucher: orchestrator.EgressActivity{Orchestrator: orch}, Recorder: orch,
+	az := &authz.Handler{Policies: services.Guard, Secrets: secretProvider, Checker: reg, Toucher: orchestrator.EgressActivity{Orchestrator: orch}, Recorder: orch, Runs: orch,
 		Trace: cfg.Accounting.EgressTrace, Quiet: map[string]bool{cfg.Gateway.APIHost: true}, Audit: log.With("log", "egress")}
 
 	var ing *ingress.Handler

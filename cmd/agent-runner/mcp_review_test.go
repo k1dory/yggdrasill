@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"strings"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -38,7 +37,7 @@ func TestReviewShippedHarnessLoadsMCPOnStartAndResume(t *testing.T) {
 		t.Fatalf("the chart's default harness must be Claude over ACP: %+v", a)
 	}
 
-	want := "http://127.0.0.1:4480/https/tools.review.example.com/mcp"
+	want := "/https/tools.review.example.com/mcp"
 	seen := map[string]bool{}
 	// Each run talks to a control plane of its own (one conversation each).
 	for _, run := range []*model.Run{
@@ -63,7 +62,7 @@ func TestReviewShippedHarnessLoadsMCPOnStartAndResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, s := range req.McpServers {
-				if s.Http != nil && s.Http.Name == "tools" && strings.EqualFold(s.Http.Url, want) {
+				if s.Http != nil && s.Http.Name == "tools" && s.Http.Url == "http://127.0.0.1:4480/run/"+run.ID+want {
 					seen[r.Kind] = true
 				}
 			}

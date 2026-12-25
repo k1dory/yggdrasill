@@ -67,6 +67,7 @@ type Handler struct {
 	Checker  Checker
 	Toucher  Toucher
 	Recorder Recorder
+	Runs     Runs            // optional: names the run and the chat of a call (setRun)
 	Trace    string          // TraceAll (default), TraceDenied or TraceOff
 	Quiet    map[string]bool // hosts never traced (the control plane's own API: the runner polls it constantly)
 	Audit    *slog.Logger
@@ -163,6 +164,7 @@ func (h *Handler) Decide(ctx context.Context, r *http.Request, host, method, p s
 	if rule.MCP != nil && rule.MCP.ReadOnly {
 		headers[HeaderAccess] = "read-only"
 	}
+	h.setRun(ctx, r, id, headers)
 	d.Rule, d.Headers = rule, headers
 	return d
 }

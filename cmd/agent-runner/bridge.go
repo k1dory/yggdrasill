@@ -135,13 +135,13 @@ func newGatewayBridge(certDir string) (http.Handler, error) {
 			http.Error(w, "agent-runner gateway bridge: "+err.Error(), http.StatusBadGateway)
 		},
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return runCalls(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := splitBridgePath(r.URL.EscapedPath()); !ok {
 			http.Error(w, "agent-runner gateway bridge: use http://"+gatewayBridgeAddr+"/https/<host>/<path>", http.StatusBadRequest)
 			return
 		}
 		proxy.ServeHTTP(w, r)
-	}), nil
+	})), nil
 }
 
 // serveGatewayBridge serves the bridge on gatewayBridgeAddr until ctx ends. A bridge that cannot
