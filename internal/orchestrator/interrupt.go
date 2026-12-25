@@ -24,7 +24,7 @@ func (o *Orchestrator) interruptRun(ctx context.Context, r *model.Run, resume bo
 		if sb, err = o.Store.GetSandbox(ctx, r.SandboxID); err != nil {
 			return err
 		}
-		now := time.Now()
+		now := time.Now().Truncate(time.Microsecond) // as the store keeps it
 		settle := store.Settle{RunID: r.ID, From: []model.RunStatus{model.RunRunning}, To: model.RunCancelled, ExitCode: r.ExitCode, FinishedAt: now,
 			Events: []*model.Event{
 				{SandboxID: sb.ID, Type: model.EventStatus, Data: string(model.StatusStopping), At: now},
@@ -43,7 +43,7 @@ func (o *Orchestrator) interruptRun(ctx context.Context, r *model.Run, resume bo
 					}
 				}
 				return &model.Run{ID: resumeID, SandboxID: r.SandboxID, Tenant: r.Tenant, Slug: r.Slug, Task: r.Task, Status: model.RunQueued,
-					CreatedAt: at.Add(time.Millisecond), ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID,
+					CreatedAt: at.Add(time.Microsecond), ResumeOf: r.ID, Session: r.Session, Mode: model.RunResume, ChatID: r.ChatID,
 					RequestedModel: requested, Settings: r.Settings.Clone()}
 			}
 		}

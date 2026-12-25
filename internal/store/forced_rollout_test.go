@@ -173,6 +173,22 @@ func TestTextMessageToAWaitingContinuation(t *testing.T) {
 	})
 }
 
+// The run a message comes after may have been dated by a replica whose clock is ahead.
+func TestMessageAfterARunFromAnotherClock(t *testing.T) {
+	eachWaiting(t, rolloutCfg, func(w *waiting) {
+		w.o.Cfg.DefaultHarnessInput = "text"
+		ahead := &model.Run{ID: "run_ahead", SandboxID: w.id, Tenant: "acme", Slug: "dev", Task: "long work", Status: model.RunQueued,
+			Mode: model.RunResume, ResumeOf: "run_before", CreatedAt: time.Now().Add(time.Minute)}
+		if err := w.st.CreateRun(w.t.Context(), ahead); err != nil {
+			w.t.Fatal(err)
+		}
+		w.say("one")
+		if got := w.claim(w.o); got == nil || got.ID != ahead.ID {
+			w.t.Fatalf("claimed %+v", got)
+		}
+	})
+}
+
 // A person who stops the run they see stops what goes on in its place.
 func TestStopDuringAForcedRollout(t *testing.T) {
 	eachWaiting(t, rolloutCfg, func(w *waiting) {

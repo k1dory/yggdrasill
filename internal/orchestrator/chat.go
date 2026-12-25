@@ -177,7 +177,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		}
 		// The session of the run it continues is known once that run has spoken; NextRun
 		// resolves it when this one starts.
-		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, CreatedAt: newest.CreatedAt, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -197,7 +197,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 			active, closing = newest, false
 		}
 		if closing || !o.takes(sb, active, requested, settings) {
-			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, CreatedAt: newest.CreatedAt, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 			if err != nil {
 				return nil, "", false, err
 			}

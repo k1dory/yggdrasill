@@ -1118,7 +1118,8 @@ func (o *Orchestrator) enqueue(ctx context.Context, sandboxID string, r *model.R
 	return o.enqueueMessage(ctx, sandboxID, nil, nil, r)
 }
 
-// enqueueMessage is enqueue of the run msg starts.
+// enqueueMessage is enqueue of the run msg starts. r.CreatedAt, when set, is that of the run it comes
+// after, which another replica may have dated by a clock ahead of this one's.
 func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg *model.SentMessage, files []string, r *model.Run) (*model.Run, bool, error) {
 	if strings.TrimSpace(r.Task) == "" {
 		return nil, false, fmt.Errorf("%w: task is required", ErrBadRequest)
@@ -1131,7 +1132,10 @@ func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg
 		return nil, false, fmt.Errorf("%w: sandbox is being deleted", ErrConflict)
 	}
 	r.ID, r.SandboxID, r.Tenant, r.Slug = idFor(ctx, "run"), sandboxID, sb.Tenant, sb.Slug
-	r.Status, r.CreatedAt = model.RunQueued, time.Now()
+	after := r.CreatedAt
+	if r.Status, r.CreatedAt = model.RunQueued, time.Now(); !r.CreatedAt.After(after) {
+		r.CreatedAt = after.Add(time.Microsecond)
+	}
 	if err := o.insertRun(ctx, r, msg, files); err != nil {
 		return nil, false, err
 	}
