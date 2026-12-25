@@ -643,6 +643,11 @@ paths:
         sandbox. A request is at most 1 MiB, an answer 25 MiB: an answer that says its length is refused
         (502 `upstream_too_large`), one that does not is broken off at the limit. The answer has 60 s to
         begin and to end. No WebSocket.
+
+        The service may have carried a request out although its answer did not arrive: after 504, 502
+        `upstream_failed` or `upstream_too_large`, and an answer broken off. Look before a POST, PUT,
+        PATCH or DELETE is sent again; the API does not repeat one. After 502 `service_not_listening`
+        and the API's 4xx the service did not get it.
       responses:
         default: { description: "The service's answer, with `X-Service-Response: 1`; else an error of the API", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
