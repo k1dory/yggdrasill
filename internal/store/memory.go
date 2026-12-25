@@ -2065,6 +2065,12 @@ func (m *Memory) SettleRunWithEvents(_ context.Context, s Settle) (*model.Run, e
 		}
 		return nil, err
 	}
+	if f := s.Sandbox; f != nil && s.MoveTo != "" {
+		sb := cloneSandbox(m.sandboxes[f.ID])
+		sb.Status, sb.Error = s.MoveTo, ""
+		sb.Revision++
+		m.sandboxes[f.ID] = sb
+	}
 	m.settleMessagesLocked(&s)
 	return cloneRun(r), nil
 }

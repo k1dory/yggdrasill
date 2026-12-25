@@ -162,7 +162,9 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		}
 	}
 	if active != nil && !o.streamsInput(sb) {
-		if newest.Status == model.RunQueued && newest.RequestedModel == requested && newest.Settings.Same(settings) {
+		// The runner has a run that resumes an interrupted one told to go on, not its task: what is
+		// added to that would not be read.
+		if newest.Status == model.RunQueued && newest.Mode != model.RunResume && newest.RequestedModel == requested && newest.Settings.Same(settings) {
 			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files), inTask(msg, text))
 			if err == nil {
 				o.Touch(ctx, sandboxID)
@@ -175,7 +177,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		}
 		// The session of the run it continues is known once that run has spoken; NextRun
 		// resolves it when this one starts.
-		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+		r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, CreatedAt: newest.CreatedAt, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -195,7 +197,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 			active, closing = newest, false
 		}
 		if closing || !o.takes(sb, active, requested, settings) {
-			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
+			r, wake, err := o.enqueueMessage(ctx, sandboxID, inTask(msg, text), to.Files, &model.Run{Task: text, CreatedAt: newest.CreatedAt, ResumeOf: newest.ID, Session: newest.Session, Mode: model.RunMessage, ChatID: chat, RequestedModel: requested, Settings: settings})
 			if err != nil {
 				return nil, "", false, err
 			}

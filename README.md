@@ -165,8 +165,8 @@ The reconciler (leader replica, every `idle_check_every`) checks that every runn
 has a live pod. A pod that was evicted, killed or crashed makes its run `failed` with the reason in
 the run output and a `run.finished` event, retires the identity and puts the sandbox in `error`
 with the reason; `wake` starts a fresh pod. Runs that wait in such a sandbox, also those accepted
-before the loss was noticed, do not stay queued: the reconciler starts a pod for them, at most once
-for the same work unless a run got going since, and otherwise fails them with the reason (also when
+before the loss was noticed, do not stay queued: the reconciler starts a pod for them, once
+for the same work (once more when no pod could be created) unless a run got going since, and otherwise fails them with the reason (also when
 `max_awake` leaves no room for `ready_timeout`). A sandbox put to sleep is left asleep; only work that
 came after the stop began starts it. A run marked running while its sandbox has no pod is
 failed the same way. The runner retries `/finish` with backoff until the control plane
@@ -394,8 +394,9 @@ sandboxctl rollout -version stable -all -force                     # admin: ever
 Per sandbox the mode is `wake` (asleep: applied on the next wake), `now` (running and idle: the pod
 is replaced, the identity retired and reissued), `deferred` (a run is in progress: applied when it
 finishes; also when the runs could not be read or the restart could not begin, with that reason,
-applied by the reconciler once the sandbox is running and idle) or, with `-force`, `forced`: the run is cancelled, the pod replaced and a resume run is
-queued that carries the harness session id captured from the output stream (Claude Code
+applied by the reconciler once the sandbox is running and idle) or, with `-force`, `forced`: the run is cancelled and, in
+the same write, a resume run is queued, so it outlives a replica that dies before the pod is replaced;
+cancelling the interrupted run cancels it too. It carries the harness session id captured from the output stream (Claude Code
 `session_id`, Codex `thread_id`). The runner continues it with `harness_resume_command`
 (default `claude --resume`; for Codex `codex exec resume "$SANDBOX_SESSION" ...`). The workspace
 volume keeps the harness's own session files, so the conversation goes on in the new pod. Every

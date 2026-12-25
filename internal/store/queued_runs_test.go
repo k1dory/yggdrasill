@@ -24,6 +24,9 @@ type flakyRuntime struct {
 	status  error // of PodStatus, for every pod
 	pending bool  // pods never become ready
 	created atomic.Int32
+
+	slowDelete               bool          // DeletePod takes longer than its caller waits
+	stuckDelete, stuckCreate chan struct{} // until closed the call does not return: its caller is gone
 }
 
 func (f *flakyRuntime) set(change func(f *flakyRuntime)) {
@@ -35,12 +38,31 @@ func (f *flakyRuntime) set(change func(f *flakyRuntime)) {
 func (f *flakyRuntime) CreatePod(ctx context.Context, sb *model.Sandbox) (string, error) {
 	f.created.Add(1)
 	f.mu.Lock()
-	err := f.create
+	err, stuck := f.create, f.stuckCreate
 	f.mu.Unlock()
+	if stuck != nil {
+		<-stuck
+		return "", errors.New("gone")
+	}
 	if err != nil {
 		return "", err
 	}
 	return f.FakeRuntime.CreatePod(ctx, sb)
+}
+
+func (f *flakyRuntime) DeletePod(ctx context.Context, sb *model.Sandbox) error {
+	f.mu.Lock()
+	stuck, slow := f.stuckDelete, f.slowDelete
+	f.mu.Unlock()
+	if slow {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if stuck != nil {
+		<-stuck
+		return errors.New("gone")
+	}
+	return f.FakeRuntime.DeletePod(ctx, sb)
 }
 
 func (f *flakyRuntime) PodStatus(ctx context.Context, sb *model.Sandbox) (bool, string, error) {
@@ -216,10 +238,11 @@ func TestQueuedRunFailsWithItsSandbox(t *testing.T) {
 	for name, c := range map[string]struct {
 		breaks func(f *flakyRuntime)
 		reason string
+		starts int32
 	}{
-		"no room for the pod":      {func(f *flakyRuntime) { f.create = errors.New("exceeded quota") }, "exceeded quota"},
-		"image never comes":        {func(f *flakyRuntime) { f.pending = true }, "did not become ready"},
-		"evicted before it starts": {func(f *flakyRuntime) { f.status = fmt.Errorf("%w: Evicted", orchestrator.ErrPodTerminated) }, "Evicted"},
+		"no room for the pod":      {func(f *flakyRuntime) { f.create = errors.New("exceeded quota") }, "exceeded quota", 2},
+		"image never comes":        {func(f *flakyRuntime) { f.pending = true }, "did not become ready", 1},
+		"evicted before it starts": {func(f *flakyRuntime) { f.status = fmt.Errorf("%w: Evicted", orchestrator.ErrPodTerminated) }, "Evicted", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eachWaiting(t, orchestrator.Config{ReadyTimeout: 1500 * time.Millisecond}, func(w *waiting) {
@@ -232,7 +255,7 @@ func TestQueuedRunFailsWithItsSandbox(t *testing.T) {
 					w.o.Reconcile(w.t.Context())
 					time.Sleep(20 * time.Millisecond)
 				}
-				if n := w.rt.created.Load() - started; n != 1 {
+				if n := w.rt.created.Load() - started; n != c.starts {
 					w.t.Fatalf("%d pods were started", n)
 				}
 				if s := w.status(w.id); s != model.StatusError {
