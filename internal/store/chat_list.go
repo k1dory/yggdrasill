@@ -107,6 +107,9 @@ func chatListQuery(f ChatFilter) (string, []any) {
 		ORDER BY a.last_activity DESC, a.sandbox_id DESC, a.chat_id DESC`, args
 }
 
+const requestsSQL = `SELECT run_id, COALESCE(substring(data from '"request":\{"request_id":"([^"]+)"'), ''), COALESCE(substring(data from '"request_id":"([^"]+)"'), '')
+	FROM events WHERE run_id = ANY($1) AND type = 'run.output' AND data LIKE '{"type":"acp.request%' ORDER BY id`
+
 // pendingRequests fills in what the agents of the runs in progress wait for. Only the ids are read:
 // a request may carry whole diffs. A quote inside a string of the line is escaped, so the patterns
 // match its own fields alone. The condition on type and data is that of the index events_requests.
@@ -118,8 +121,7 @@ func (p *Postgres) pendingRequests(ctx context.Context, asked map[string]*model.
 	for run := range asked {
 		runs = append(runs, run)
 	}
-	rows, err := p.pool.Query(ctx, `SELECT run_id, COALESCE(substring(data from '"request":\{"request_id":"([^"]+)"'), ''), COALESCE(substring(data from '"request_id":"([^"]+)"'), '')
-		FROM events WHERE run_id = ANY($1) AND type = 'run.output' AND data LIKE '{"type":"acp.request%' ORDER BY id`, runs)
+	rows, err := p.pool.Query(ctx, requestsSQL, runs)
 	if err != nil {
 		return err
 	}

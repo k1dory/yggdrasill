@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func chatsNow(t *testing.T, s Store, f ChatFilter) (out []string) {
@@ -139,10 +141,19 @@ func TestTheListOfChatsReadsAPageOnly(t *testing.T) {
 	exec(`INSERT INTO runs (id, sandbox_id, tenant, slug, task, status, created_at, chat_id)
 		SELECT 'run'||i||'_'||n, 'sb'||(1 + i%200), 't', 'dev', 't', CASE WHEN n = 5 AND i%200 = 0 THEN 'running' ELSE 'done' END, now() - i * interval '1 minute' + n * interval '1 second', 'chat'||i
 		FROM generate_series(1, 9800) i, generate_series(1, 5) n`)
+	exec(`INSERT INTO messages (id, sandbox_id, chat_id, run_id, state) SELECT 'msg'||i, 'sb'||(1 + i%200), 'chat'||i, 'run'||i||'_5', CASE WHEN i%200 = 0 THEN 'waiting' ELSE 'taken' END FROM generate_series(1, 9800) i`)
+	exec(`INSERT INTO events (sandbox_id, run_id, type, data) SELECT 'sb1', 'run'||(200 * (1 + i%49))||'_5', 'run.output', CASE WHEN i%100 = 0 THEN '{"type":"acp.request","request":{"request_id":"r'||i||'"}}' ELSE '{"type":"acp.message"}' END FROM generate_series(1, 20000) i`)
 	exec(`ANALYZE`)
 	page, err := p.QueryChats(t.Context(), ChatFilter{Owner: "o1", Tenant: "t1", Limit: 400})
 	if err != nil || len(page) != 400 {
 		t.Fatalf("%d %v", len(page), err)
+	}
+	rows, err := p.pool.Query(t.Context(), `EXPLAIN `+requestsSQL, []string{"run200_5", "run400_5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !strings.Contains(strings.Join(lines, " "), "events_requests") {
+		t.Fatalf("the open requests are read by %q %v", lines, err)
 	}
 	for name, f := range map[string]ChatFilter{
 		"owner": {Tenant: "t1", Owner: "o1"}, "tenant": {Tenant: "t1"}, "all": {}, "owner from the middle": {Tenant: "t1", Owner: "o1", Cursor: ChatCursor(page[399])},
@@ -179,7 +190,7 @@ func TestTheListOfChatsReadsAPageOnly(t *testing.T) {
 			if n["Relation Name"] == "chat_activity" && (n["Node Type"] == "Seq Scan" || rows*loops > 200) {
 				t.Errorf("%s: chat_activity is read by %v, %v rows", name, n["Node Type"], rows*loops)
 			}
-			if n["Node Type"] == "Seq Scan" && n["Relation Name"] != "sandboxes" && n["Relation Name"] != "messages" {
+			if n["Node Type"] == "Seq Scan" && n["Relation Name"] != "sandboxes" {
 				t.Errorf("%s: %v is read whole", name, n["Relation Name"])
 			}
 			for _, sub := range append([]any{}, asList(n["Plans"])...) {
