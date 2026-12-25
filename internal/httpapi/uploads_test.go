@@ -276,6 +276,65 @@ func TestAttachmentsOfARepeatedMessage(t *testing.T) {
 			t.Fatalf("%d %v, files = %v", code, res.Files, w.now())
 		}
 	})
+	// The first attempt writes its files so slowly that a retry takes the key over, and both write.
+	overtaken := func(t *testing.T, attempts func(w *uploadsWorld, age func(), send func() chan MessageResponse) (first, retry chan MessageResponse)) {
+		w, age := newWorld(t)
+		first, retry := attempts(w, age, func() chan MessageResponse {
+			answer := make(chan MessageResponse, 1)
+			go func() {
+				code, res, _ := w.send("k", "a.txt", "new", "b.txt", "b")
+				if code != 202 || res.Run == nil {
+					t.Errorf("status %d", code)
+					res.Run = &model.Run{}
+				}
+				answer <- res
+			}()
+			return answer
+		})
+		a, b := <-first, <-retry
+		if t.Failed() {
+			return
+		}
+		if a.Run.ID != b.Run.ID || a.Delivery != b.Delivery || !slices.Equal(a.Files, b.Files) || len(a.Files) != 2 {
+			t.Fatalf("the first attempt is told %s %s %v, the retry %s %s %v", a.Run.ID, a.Delivery, a.Files, b.Run.ID, b.Delivery, b.Files)
+		}
+		files, told := w.now(), w.told()
+		if len(files) != 3 || files["uploads/a.txt"] != "older" || files[a.Files[0]] != "new" || files[a.Files[1]] != "b" {
+			t.Fatalf("the message names %v, files = %v", a.Files, files)
+		}
+		if strings.Count(told, "look") != 1 || !strings.Contains(told, a.Files[0]) || !strings.Contains(told, a.Files[1]) {
+			t.Fatalf("the agent is told:\n%s", told)
+		}
+	}
+	t.Run("the retry said it while the first attempt wrote its files", func(t *testing.T) {
+		overtaken(t, func(w *uploadsWorld, age func(), send func() chan MessageResponse) (first, retry chan MessageResponse) {
+			slow := w.st.noting.arm()
+			first = send()
+			<-slow.here
+			age()
+			done := send()
+			res := <-done
+			done <- res
+			close(slow.pass)
+			return first, done
+		})
+	})
+	t.Run("the first attempt said it after the retry wrote its files", func(t *testing.T) {
+		overtaken(t, func(w *uploadsWorld, age func(), send func() chan MessageResponse) (first, retry chan MessageResponse) {
+			slow := w.st.noting.arm()
+			first = send()
+			<-slow.here
+			age()
+			late := w.st.saying.arm()
+			retry = send()
+			<-late.here
+			close(slow.pass)
+			res := <-first
+			first <- res
+			close(late.pass)
+			return first, retry
+		})
+	})
 	t.Run("the first attempt was refused", func(t *testing.T) {
 		w, _ := newWorld(t)
 		w.fail = "uploads/b.txt"
