@@ -679,7 +679,10 @@ and so does `sandbox.partial_text: false`.
 
 An accepted message (202) outlives the run it was sent to. When the pod goes away (a forced sleep, a
 rollout, a lost node), the messages that never reached the runner become the next run. A sandbox left
-asleep runs it at its next wake; the next message wakes it. What was handed to the runner but not
+asleep runs it at its next wake; the next message wakes it. After a lost pod the control plane starts
+the next one by itself. When that does not come up either, the waiting run ends as `failed`: its
+output says why (`[control plane] run not started: …`) and `acp.undelivered` names its messages with
+`outcome: unprocessed`. What was handed to the runner but not
 confirmed by the agent is not sent again, since it might arrive twice: the conversation gets
 `acp.undelivered` with `outcome: unconfirmed` and the ids of those turns in `messages` (none when the
 runner is of a release that does not say). A run cancelled by a person is not carried on: what the
