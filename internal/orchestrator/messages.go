@@ -143,6 +143,9 @@ func (o *Orchestrator) CancelMessage(ctx context.Context, sandboxID, id string) 
 	if got.Outdated {
 		return nil, ErrRecallOutdated
 	}
+	if got.Joined {
+		return nil, fmt.Errorf("%w: the message waits as part of a run's task and cannot be taken out of it: cancel the run %s, or let it go on", ErrConflict, got.RunID)
+	}
 	deadline := time.Now().Add(recallWait)
 	for state := got.State; ; {
 		switch state {
@@ -185,23 +188,29 @@ func withdrawn(sandboxID string) store.RecallLine {
 	}
 }
 
-// withoutText is store.Recall.Without: a task is messages joined by joinMessages, or one after another
-// (a text-mode harness), after a task that is nobody's message.
+// withoutText is store.Recall.Without: a task is messages joined by joinMessages and those added to it
+// one after another (a text-mode harness), or the latter alone after a task that is nobody's message.
+// Any other task is not taken apart: a text may occur in another one.
 func withoutText(task string, texts []string, i int) (string, bool) {
-	if joinMessages(texts) == task {
-		if rest := slices.Delete(slices.Clone(texts), i, i+1); len(rest) > 0 {
-			return joinMessages(rest), true
+	const sep = "\n\n"
+	for joined := len(texts); joined > 0; joined-- {
+		parts := append([]string{joinMessages(texts[:joined])}, texts[joined:]...)
+		if strings.Join(parts, sep) != task {
+			continue
 		}
-		return "", false
+		if i >= joined {
+			parts = slices.Delete(parts, i-joined+1, i-joined+2)
+		} else if rest := slices.Delete(slices.Clone(texts[:joined]), i, i+1); len(rest) > 0 {
+			parts[0] = joinMessages(rest)
+		} else {
+			parts = parts[1:]
+		}
+		return strings.Join(parts, sep), len(parts) > 0
 	}
-	if rest, ok := strings.CutPrefix(task, texts[i]+"\n\n"); ok && i == 0 {
-		return rest, true
+	if head, ok := strings.CutSuffix(task, sep+strings.Join(texts, sep)); ok {
+		return strings.Join(append([]string{head}, slices.Delete(slices.Clone(texts), i, i+1)...), sep), true
 	}
-	at := strings.LastIndex(task, "\n\n"+texts[i])
-	if at < 0 {
-		return "", false
-	}
-	return task[:at] + task[at+2+len(texts[i]):], true
+	return "", false
 }
 
 // WithoutCancelled is the input evs of a run without the messages cancelled since.

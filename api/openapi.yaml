@@ -799,7 +799,7 @@ paths:
         still there: read it with GET.
       responses:
         "200": { description: Cancelled, content: { application/json: { schema: { $ref: "#/components/schemas/SentMessage" } } } }
-        "409": { description: "`message_taken`: the agent has it; `message_failed`: its run ended, and whether the agent got the message is not known: do not send it again automatically; `runner_outdated`: the runner holds it and is of a release that cannot give it back", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "`message_taken`: the agent has it; `message_failed`: its run ended, and whether the agent got the message is not known: do not send it again automatically; `runner_outdated`: the runner holds it and is of a release that cannot give it back; `conflict`: it still waits, in the task of a run where it cannot be told from the rest: only the run can be cancelled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/SandboxForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -3971,7 +3971,7 @@ components:
       required: [message_id, state, run_id, created_at]
       properties:
         message_id: { type: string }
-        state: { type: string, enum: [waiting, taken, cancelled, failed], description: "waiting: the agent has not got it; taken: it has; cancelled: it never got it and will not, the message or its run was cancelled; failed: its run ended, and whether the agent got the message is not known (the conversation says so, or why the run was refused): the server does not send it again, a client should not either without asking the person" }
+        state: { type: string, enum: [waiting, taken, cancelled, failed], description: "waiting: the agent has not got it; taken: it has, or, under a runner of a release that does not say what the agent got, it was handed to that runner (if the run is then stopped, it may still become failed); cancelled: it never got it and will not, the message or its run was cancelled; failed: its run ended, and whether the agent got the message is not known (the conversation says so, or why the run was refused): the server does not send it again, a client should not either without asking the person" }
         run_id: { type: string, description: "The run that carries it now" }
         chat_id: { type: string, description: "Absent: `main`" }
         client: { type: object, additionalProperties: { type: string } }

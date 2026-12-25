@@ -62,6 +62,7 @@ func (o *Orchestrator) Send(ctx context.Context, sandboxID, text string, to To) 
 		if run, how, wake, said, err = o.keyedSaid(ctx, sandboxID); err != nil || said {
 			return err
 		}
+		msg.CreatedAt = time.Now() // under the lock: their order in a task is that of their times
 		run, how, wake, err = o.say(ctx, sandboxID, text, to, msg)
 		if errors.Is(err, store.ErrAlreadySaid) {
 			run, how, wake, _, err = o.keyedSaid(ctx, sandboxID)

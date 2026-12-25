@@ -49,6 +49,7 @@ type Recalled struct {
 	// Whole: the message is all its queued run has to do. Nothing was done: settle the run.
 	Whole    bool
 	Outdated bool // the runner that holds it does not give messages back
+	Joined   bool // it waits in a task it cannot be told apart in: only the run can be cancelled
 	RunID    string
 	TurnID   int64
 	Events   []*model.Event
@@ -59,6 +60,29 @@ type Recalled struct {
 // started, it is cancelled when the run was and failed otherwise.
 type MessageOutcome struct {
 	Failed, Cancelled []int64
+}
+
+// handedSQL: the runner has got the message m of the run r, and is of a release that does not say what
+// its harness took. It passes messages on at once, so such a one waits no more; whether the agent has
+// it is known no better when the run is stopped (MessageOutcome.Failed).
+const handedSQL = `(m.event_id > 0 AND r.status = 'running' AND r.input_taken IS NULL AND NOT r.recalls_input AND m.event_id <= r.input_offered)`
+
+func (m *Memory) handedLocked(s *model.SentMessage) bool {
+	r := m.runs[s.RunID]
+	return r != nil && s.EventID > 0 && r.Status == model.RunRunning && r.InputTaken == nil && !m.recalls[r.ID] && r.InputOffered != nil && s.EventID <= *r.InputOffered
+}
+
+// shownSQL reads messages with the state a client is told.
+const shownSQL = `SELECT m.id, m.sandbox_id, m.chat_id, m.run_id, m.event_id, m.turn_id,
+	CASE WHEN m.state = 'waiting' AND ` + handedSQL + ` THEN 'taken' ELSE m.state END, m.text, m.client, m.created_at
+	FROM messages m LEFT JOIN runs r ON r.id = m.run_id`
+
+func (m *Memory) shownLocked(s *model.SentMessage) *model.SentMessage {
+	c := copyMessage(s)
+	if c.State == model.MessageWaiting && m.handedLocked(s) {
+		c.State = model.MessageTaken
+	}
+	return c
 }
 
 const messageCols = `id, sandbox_id, chat_id, run_id, event_id, turn_id, state, text, client, created_at`
@@ -91,7 +115,7 @@ func insertMessageTx(ctx context.Context, tx pgx.Tx, s *model.SentMessage, runID
 }
 
 func (p *Postgres) GetMessage(ctx context.Context, sandboxID, id string) (*model.SentMessage, error) {
-	rows, _ := p.pool.Query(ctx, `SELECT `+messageCols+` FROM messages WHERE id=$1 AND sandbox_id=$2`, id, sandboxID)
+	rows, _ := p.pool.Query(ctx, shownSQL+` WHERE m.id=$1 AND m.sandbox_id=$2`, id, sandboxID)
 	s, err := pgx.CollectExactlyOneRow(rows, scanMessage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -100,7 +124,7 @@ func (p *Postgres) GetMessage(ctx context.Context, sandboxID, id string) (*model
 }
 
 func (p *Postgres) MessagesOfTurns(ctx context.Context, sandboxID string, turns []int64) (map[int64]*model.SentMessage, error) {
-	rows, _ := p.pool.Query(ctx, `SELECT `+messageCols+` FROM messages WHERE sandbox_id=$1 AND turn_id = ANY($2)`, sandboxID, turns)
+	rows, _ := p.pool.Query(ctx, shownSQL+` WHERE m.sandbox_id=$1 AND m.turn_id = ANY($2)`, sandboxID, turns)
 	list, err := pgx.CollectRows(rows, scanMessage)
 	out := make(map[int64]*model.SentMessage, len(list))
 	for _, s := range list {
@@ -123,7 +147,8 @@ func runMessages(ctx context.Context, db interface {
 func (p *Postgres) WaitingMessages(ctx context.Context, sandboxID, chat string) (n int, err error) {
 	// The run's status: a replica of an older release settles a run and leaves its messages as they are.
 	err = p.pool.QueryRow(ctx, `SELECT count(*) FROM messages m JOIN runs r ON r.id = m.run_id
-		WHERE m.sandbox_id=$1 AND m.chat_id=$2 AND m.state IN ('waiting', 'recalled') AND r.status IN ('queued', 'running')`, sandboxID, chat).Scan(&n)
+		WHERE m.sandbox_id=$1 AND m.chat_id=$2 AND m.state IN ('waiting', 'recalled') AND r.status IN ('queued', 'running')
+		AND `+handedSQL+` IS NOT TRUE`, sandboxID, chat).Scan(&n)
 	return n, err
 }
 
@@ -235,7 +260,7 @@ func (q *Recall) decide(r *model.Run, recalls bool, list []*model.SentMessage) (
 		}
 		task, ok := q.Without(r.Task, texts, at)
 		if !ok {
-			d.State = model.MessageTaken
+			d.Joined = true
 			return d, true
 		}
 		d.task = &task
@@ -399,7 +424,7 @@ func (m *Memory) GetMessage(_ context.Context, sandboxID, id string) (*model.Sen
 	if s == nil || s.SandboxID != sandboxID {
 		return nil, ErrNotFound
 	}
-	return copyMessage(s), nil
+	return m.shownLocked(s), nil
 }
 
 func (m *Memory) MessagesOfTurns(_ context.Context, sandboxID string, turns []int64) (map[int64]*model.SentMessage, error) {
@@ -408,7 +433,7 @@ func (m *Memory) MessagesOfTurns(_ context.Context, sandboxID string, turns []in
 	out := map[int64]*model.SentMessage{}
 	for _, s := range m.messages {
 		if s.SandboxID == sandboxID && s.TurnID > 0 && slices.Contains(turns, s.TurnID) {
-			out[s.TurnID] = copyMessage(s)
+			out[s.TurnID] = m.shownLocked(s)
 		}
 	}
 	return out, nil
@@ -427,7 +452,7 @@ func (m *Memory) WaitingMessages(_ context.Context, sandboxID, chat string) (n i
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.messages {
-		if s.SandboxID == sandboxID && s.ChatID == chat && (s.State == model.MessageWaiting || s.State == model.MessageRecalled) {
+		if s.SandboxID == sandboxID && s.ChatID == chat && (s.State == model.MessageWaiting || s.State == model.MessageRecalled) && !m.handedLocked(s) {
 			n++
 		}
 	}

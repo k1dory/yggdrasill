@@ -274,6 +274,10 @@ ended, and whether the agent got it is not known: do not send it again without a
 | in a runner of an older release | 409 `runner_outdated` |
 | with the agent, or on the stdin of a `stream-json` one | 409 `message_taken` |
 | its run ended before the agent confirmed it | 409 `message_failed` |
+| in the task of a waiting run where it cannot be told from the rest (a replica of an older release added to it) | 409 `conflict`: the run can be cancelled |
+
+A runner of a release that does not say what the agent got passes messages on at once: one handed to it is
+`taken` and does not count as waiting. If its run is then stopped, the message may still become `failed`.
 
 A cancelled message stays in the history with `state: cancelled`, and a system turn (`acp.undelivered`,
 `unprocessed`) names it to clients that have shown it. When its run ends while the runner is being asked,
