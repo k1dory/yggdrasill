@@ -54,25 +54,44 @@ func (o *Orchestrator) Send(ctx context.Context, sandboxID, text string, to To) 
 	// sandbox, shared by every replica: two messages sent at once cannot both see "no run in
 	// progress" and start two conversations. Waking the sandbox needs the tenant lock, so it
 	// happens after this one is released: locks are a bounded resource shared by every caller.
-	wake := false
-	err = o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
-		// Under an Idempotency-Key, an earlier attempt's delivery is checked under this lock, so
-		// a slow attempt that resumes after another delivered never delivers the text again.
-		var said bool
-		if run, how, wake, said, err = o.keyedSaid(ctx, sandboxID); err != nil || said {
+	// Under a key a sandbox that sleeps is woken before the message is recorded, so a refusal of the
+	// wake (ErrQuota) refuses a message that was never recorded: there is nothing to take back, and
+	// the retry sends it. Without a key a failed wake refuses nothing: the message waits.
+	wake, woken, asleepToo := false, false, keyedSeed(ctx) == ""
+	deliver := func(ctx context.Context) error {
+		return o.Store.WithTenantLock(ctx, conversationLock(sandboxID), func(ctx context.Context) error {
+			// Under an Idempotency-Key, an earlier attempt's delivery is checked under this lock, so
+			// a slow attempt that resumes after another delivered never delivers the text again.
+			var said bool
+			if run, how, wake, said, err = o.keyedSaid(ctx, sandboxID); err != nil || said {
+				return err
+			}
+			msg.CreatedAt = time.Now() // under the lock: their order in a task is that of their times
+			run, how, wake, err = o.say(ctx, sandboxID, text, to, msg, asleepToo)
+			if errors.Is(err, store.ErrAlreadySaid) {
+				run, how, wake, _, err = o.keyedSaid(ctx, sandboxID)
+				return err
+			}
 			return err
+		})
+	}
+	if err = deliver(ctx); errors.Is(err, errAsleep) {
+		// The wake takes a while: a client that leaves meanwhile still sent its message.
+		dctx, cancel := detached(ctx)
+		defer cancel()
+		for tries := 0; errors.Is(err, errAsleep) && tries < wakeTries; tries++ {
+			woken = true
+			if asleepToo, err = o.wakeFirst(dctx, sandboxID); err != nil {
+				return nil, "", "", err
+			}
+			err = deliver(dctx)
 		}
-		msg.CreatedAt = time.Now() // under the lock: their order in a task is that of their times
-		run, how, wake, err = o.say(ctx, sandboxID, text, to, msg)
-		if errors.Is(err, store.ErrAlreadySaid) {
-			run, how, wake, _, err = o.keyedSaid(ctx, sandboxID)
-			return err
-		}
-		return err
-	})
-	if err == nil && wake {
-		// Under a key, a wake that did not start the sandbox fails the request: the delivery is
-		// recorded, so the retry finds it and wakes again (keyedSaid) instead of saying it twice.
+	}
+	if errors.Is(err, errAsleep) {
+		return nil, "", "", fmt.Errorf("%w: the sandbox was put to sleep again each time it was woken for the message", ErrBusy)
+	}
+	if err == nil && wake && !(woken && asleepToo) {
+		// Under a key: recorded by an earlier attempt, or just before the sandbox was put to sleep.
 		err = o.wakeKeyed(ctx, sandboxID, run.ID)
 	}
 	if err == nil && keyedSeed(ctx) != "" {
@@ -85,7 +104,9 @@ func (o *Orchestrator) Send(ctx context.Context, sandboxID, text string, to To) 
 	return run, how, msg.ID, err
 }
 
-func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, msg *model.SentMessage) (*model.Run, string, bool, error) {
+// say records the message. In a sandbox that sleeps only when asleepToo: errAsleep otherwise, once
+// nothing else refuses the message.
+func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, msg *model.SentMessage, asleepToo bool) (*model.Run, string, bool, error) {
 	sb, err := o.Store.GetSandbox(ctx, sandboxID)
 	if err != nil {
 		return nil, "", false, err
@@ -110,6 +131,10 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 		return nil, "", false, err
 	} else if n >= model.MaxWaitingMessages {
 		return nil, "", false, fmt.Errorf("%w: %d messages of the chat wait for the agent", ErrQueueFull, n)
+	}
+	asleep := isAsleep(sb)
+	if asleep && !asleepToo {
+		return nil, "", false, errAsleep
 	}
 	runs, err := o.Store.ListRuns(ctx, sandboxID)
 	if err != nil {
@@ -136,9 +161,6 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To, m
 			}
 		}
 	}
-	// A run waiting in a sandbox without a pod (it carries what a stopped run never took) starts
-	// with this message.
-	asleep := sb.Status == model.StatusSleeping || sb.Status == model.StatusError
 	if active != nil && !o.streamsInput(sb) {
 		if newest.Status == model.RunQueued && newest.RequestedModel == requested && newest.Settings.Same(settings) {
 			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files), inTask(msg, text))

@@ -1045,12 +1045,15 @@ func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, 
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(task) == "" {
+		return nil, fmt.Errorf("%w: task is required", ErrBadRequest)
+	}
+	sb, err := o.Store.GetSandbox(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
 	requested, settings := "", (*model.TurnSettings)(nil)
 	if to.Model != "" || to.Settings != nil {
-		sb, err := o.Store.GetSandbox(ctx, sandboxID)
-		if err != nil {
-			return nil, err
-		}
 		if requested, err = o.requestedModel(ctx, sb, to.Model); err != nil {
 			return nil, err
 		}
@@ -1058,7 +1061,23 @@ func (o *Orchestrator) CreateRunTo(ctx context.Context, sandboxID, task string, 
 			return nil, err
 		}
 	}
-	return o.queueRun(ctx, sandboxID, &model.Run{Task: task, ChatID: chat, RequestedModel: requested, Settings: settings})
+	r := &model.Run{Task: task, ChatID: chat, RequestedModel: requested, Settings: settings}
+	if keyedSeed(ctx) == "" || !isAsleep(sb) {
+		return o.queueRun(ctx, sandboxID, r)
+	}
+	// Woken before the run is recorded, as for a message (Send): one refused with ErrQuota is not
+	// queued.
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	asleepToo, err := o.wakeFirst(ctx, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if !asleepToo {
+		return o.queueRun(ctx, sandboxID, r)
+	}
+	r, _, err = o.enqueue(ctx, sandboxID, r)
+	return r, err
 }
 
 func (o *Orchestrator) queueRun(ctx context.Context, sandboxID string, r *model.Run) (*model.Run, error) {
@@ -1104,7 +1123,32 @@ func (o *Orchestrator) enqueueMessage(ctx context.Context, sandboxID string, msg
 		return nil, false, err
 	}
 	o.Touch(ctx, sandboxID)
-	return r, sb.Status == model.StatusSleeping || sb.Status == model.StatusError, nil
+	return r, isAsleep(sb), nil
+}
+
+// isAsleep: the sandbox has no pod and gets one by a wake.
+func isAsleep(sb *model.Sandbox) bool {
+	return sb.Status == model.StatusSleeping || sb.Status == model.StatusError
+}
+
+// errAsleep: the sandbox has to be woken before a message is recorded in it. Internal to Send.
+var errAsleep = errors.New("the sandbox sleeps")
+
+// wakeTries is how often Send wakes a sandbox that is put to sleep again before the message is
+// recorded.
+const wakeTries = 3
+
+// wakeFirst wakes a sandbox for a keyed request whose work is not recorded yet. An error refuses the
+// work: the awake quota (ErrQuota), or a wake that did not get to the sandbox. Any other failed wake
+// shows in the sandbox status and the work is recorded to wait for the next one: asleepToo.
+func (o *Orchestrator) wakeFirst(ctx context.Context, sandboxID string) (asleepToo bool, err error) {
+	// Without the key: a run the wake queues on its way must not take the id of the request's own.
+	_, err = o.Wake(context.WithValue(ctx, keyedIDsKey{}, (*keyedIDs)(nil)), sandboxID)
+	if err == nil || !wakeShows(err) {
+		return false, err
+	}
+	o.Log.Error("wake for work failed", "component", "orchestrator", "kind", "wake", "sandbox_id", sandboxID, "err", err)
+	return true, nil
 }
 
 // wakeForRun wakes a sandbox that has a run waiting. The run is queued either way; a failed

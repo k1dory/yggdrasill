@@ -90,17 +90,24 @@ func (o *Orchestrator) WakeForKeyedRun(ctx context.Context, run *model.Run) erro
 // ended context) is returned, so the request is answered as failed and its retry wakes again.
 // A wake whose outcome the sandbox shows is not an error here, as for wakeForRun: a runtime
 // failure is recorded on it (status error, the run starts on the next wake), a revoked slug
-// or a status that refuses a start (deleting, stopping) answers the same on every retry.
+// or a status that refuses a start (deleting, stopping) answers the same on every retry. Nor is
+// the awake quota: the run is recorded and starts on the next wake, and an answer that refuses it
+// would be false (work that is not recorded yet is refused by wakeFirst).
 func (o *Orchestrator) keyedWake(ctx context.Context, sandboxID, runID string) error {
 	_, err := o.Wake(ctx, sandboxID)
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrRuntime) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrConflict) {
+	if wakeShows(err) || errors.Is(err, ErrQuota) {
 		o.Log.Error("wake for run failed", "component", "orchestrator", "kind", "wake", "sandbox_id", sandboxID, "run_id", runID, "err", err)
 		return nil
 	}
 	return err
+}
+
+// wakeShows: the sandbox shows why the wake failed, and a retry of the request would not help.
+func wakeShows(err error) bool {
+	return errors.Is(err, ErrRuntime) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrConflict)
 }
 
 func (o *Orchestrator) keyedRunWaits(ctx context.Context, run *model.Run) (bool, error) {
@@ -111,7 +118,7 @@ func (o *Orchestrator) keyedRunWaits(ctx context.Context, run *model.Run) (bool,
 	if err != nil {
 		return false, err
 	}
-	return sb.Status == model.StatusSleeping || sb.Status == model.StatusError, nil
+	return isAsleep(sb), nil
 }
 
 // insertRun records a queued run and its run.queued event. A keyed request's run (the one

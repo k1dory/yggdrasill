@@ -437,8 +437,8 @@ func TestRound2HangupDuringCreationNeverYieldsASecondSandbox(t *testing.T) {
 	}
 }
 
-// Finding 4: the replica dies right after the run row is written, before it wakes the sleeping
-// sandbox for it. The retry that takes over returns the run and wakes the sandbox.
+// Finding 4: the replica dies right after the run row is written, and the sandbox sleeps (it was put
+// to sleep since; a replica of an older release wrote the run before the wake). The retry that takes over returns the run and wakes the sandbox.
 func TestRound2RecoveredRunWakesItsSandbox(t *testing.T) {
 	s, fs, age := idemFaults(t)
 	code, sbID, _ := round2Create(t, s, "")
@@ -467,9 +467,7 @@ func TestRound2RecoveredRunWakesItsSandbox(t *testing.T) {
 		}
 	}
 	fs.afterRun.set(nil)
-	if sb, _ := fs.Memory.GetSandbox(context.Background(), sbID); sb.Status != model.StatusSleeping {
-		t.Fatalf("the dying attempt woke the sandbox: %s", sb.Status)
-	}
+	round4Sleep(t, s, fs, sbID)
 	age()
 	resp, body := call(t, "POST", path, "t0k", map[string]any{"task": "build"}, map[string]string{"Idempotency-Key": "wake-key"})
 	if resp.StatusCode != 202 {
@@ -823,6 +821,12 @@ func round4Sleeping(t *testing.T, s *stack, fs *idemFaultStore) string {
 	if code != 201 {
 		t.Fatalf("create: %d", code)
 	}
+	round4Sleep(t, s, fs, sbID)
+	return sbID
+}
+
+func round4Sleep(t *testing.T, s *stack, fs *idemFaultStore, sbID string) {
+	t.Helper()
 	if resp, body := call(t, "POST", s.platform.URL+"/v1/sandboxes/"+sbID+"/sleep?force=true", "t0k", nil, nil); resp.StatusCode != 200 {
 		t.Fatalf("sleep: %d %s", resp.StatusCode, body)
 	}
@@ -830,10 +834,9 @@ func round4Sleeping(t *testing.T, s *stack, fs *idemFaultStore) string {
 		sb, _ := fs.Memory.GetSandbox(context.Background(), sbID)
 		return sb.Status == model.StatusSleeping
 	})
-	return sbID
 }
 
-// round4Die sends a keyed POST whose attempt dies right after its run is written (no wake, no
+// round4Die sends a keyed POST whose attempt dies right after its run is written (no
 // result); the transport's own retry of the broken request finds the reservation fresh.
 func round4Die(t *testing.T, fs *idemFaultStore, url, body, key string) {
 	t.Helper()
@@ -863,7 +866,7 @@ func round4UserTurns(t *testing.T, s *stack, sbID string) int {
 	return n
 }
 
-// Finding 1: the attempt that queued a keyed run died before waking the sleeping sandbox, and
+// Finding 1: the attempt that queued a keyed run died and the sandbox sleeps again, and
 // the takeover's recovery fails before the sandbox moves: its look at the sandbox, or (review
 // round 5 of #32, finding 1) the wake's own read of it or its tenant lock. The takeover
 // answers as failed (not a stored 202 for a run nothing will wake), and the next retry wakes
@@ -891,6 +894,7 @@ func TestRound4FailedWakeInspectionIsNotStoredAsSuccess(t *testing.T) {
 				raw, _ := json.Marshal(body)
 				key := "inspect-" + route + "-" + fault.name
 				round4Die(t, fs, url, string(raw), key)
+				round4Sleep(t, s, fs, sbID)
 				age()
 				fs.failSandboxRead.Store(fault.read)
 				fs.failLock.Store(fault.lock)

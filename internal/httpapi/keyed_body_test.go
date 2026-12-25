@@ -11,10 +11,23 @@ import (
 	"agent-sandbox/internal/store"
 )
 
-// wakeFails is a store under which a sandbox is not woken: its tenant's lock cannot be had.
+// wakeFails is a store that records a run, but its caller is told of an error; the sandbox is put to
+// sleep at that moment and is not woken: its tenant's lock cannot be had.
 type wakeFails struct {
 	store.Store
 	on atomic.Bool
+}
+
+func (s *wakeFails) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event, said *store.KeyedSaid) error {
+	if err := s.Store.CreateKeyedRun(ctx, r, e, said); err != nil || !s.on.Load() {
+		return err
+	}
+	sb, err := s.GetSandbox(ctx, r.SandboxID)
+	if err != nil {
+		return err
+	}
+	sb.Status = model.StatusSleeping
+	return errors.Join(errors.New("fixture: no answer to the commit"), s.UpdateSandbox(ctx, sb))
 }
 
 func (s *wakeFails) WithTenantLock(ctx context.Context, name string, fn func(context.Context) error) error {
@@ -24,7 +37,7 @@ func (s *wakeFails) WithTenantLock(ctx context.Context, name string, fn func(con
 	return s.Store.WithTenantLock(ctx, name, fn)
 }
 
-// The first attempt delivers and then answers with an error (the sandbox could not be woken), which
+// The first attempt delivers and then answers with an error (see wakeFails), which
 // frees the key. It still remembers its request: another body is refused, the same one gets the
 // delivery. A key that delivered nothing takes any body.
 func TestAKeyWithADeliveryRemembersItsBody(t *testing.T) {
@@ -38,14 +51,6 @@ func TestAKeyWithADeliveryRemembersItsBody(t *testing.T) {
 				}
 				s.orch.Store = st
 				id := deliverySandbox(t, st, deliverNew)
-				sb, err := st.GetSandbox(t.Context(), id)
-				if err != nil {
-					t.Fatal(err)
-				}
-				sb.Status = model.StatusSleeping
-				if err := st.UpdateSandbox(t.Context(), sb); err != nil {
-					t.Fatal(err)
-				}
 				post := func(key, text string) (int, string) {
 					t.Helper()
 					body := map[string]string{"text": text}
