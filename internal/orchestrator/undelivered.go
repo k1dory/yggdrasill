@@ -96,7 +96,11 @@ func (o *Orchestrator) settleLeaving(ctx context.Context, r *model.Run, s store.
 	s.Messages = &store.MessageOutcome{}
 	s.Leave = func(r *model.Run, input []*model.Event) ([]*model.Run, []*model.Event) {
 		var l left
-		if !gone {
+		switch {
+		case gone:
+		case !carry && s.To == model.RunFailed:
+			l = neverStarted(r, input, unstarted)
+		default:
 			l = leftBy(r, input, carry, unstarted)
 		}
 		*s.Messages = l.messages

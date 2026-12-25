@@ -181,6 +181,9 @@ type Orchestrator struct {
 	transfer *transfers           // the memory for contents on their way (transfers.go)
 	leading  atomic.Bool
 	started  atomic.Bool
+
+	serving      map[string]bool // sandboxes whose queued runs are being looked after (serveQueued)
+	servingSlots chan struct{}
 }
 
 // Leading reports whether this replica holds the reconciler lease.
@@ -212,7 +215,8 @@ func New(st store.Store, rt Runtime, ret Retirer, hub *events.Hub, cfg Config, l
 	cfg.Files = cfg.Files.withDefaults()
 	return &Orchestrator{Store: st, Runtime: rt, Retirer: ret, Hub: hub, Cfg: cfg, Log: log, transfer: newTransfers(cfg.Files),
 		waking: map[string]bool{}, meta: map[string]sbMeta{},
-		stopping: map[string]bool{}, stopSeen: map[string]time.Time{}}
+		stopping: map[string]bool{}, stopSeen: map[string]time.Time{},
+		serving: map[string]bool{}, servingSlots: make(chan struct{}, maxServing)}
 }
 
 // Errors surfaced to the API.
@@ -2055,6 +2059,9 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 			if r, err := o.Store.RunningRun(ctx, sb.ID); err == nil {
 				_ = o.failRun(ctx, store.SandboxFence{ID: sb.ID, Status: sb.Status}, r, "sandbox is "+string(sb.Status)+" while the run was executing") // retried next pass; Wake settles it first
 			}
+			if isAsleep(sb) {
+				o.serveQueued(ctx, sb.ID)
+			}
 			continue
 		}
 		// The pod must still exist and be alive; Kubernetes may have evicted or killed it. Only an
@@ -2070,6 +2077,8 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 			o.Log.Warn("running sandbox lost its pod", "id", sb.ID, "pod", sb.PodName, "reason", reason)
 			if err := o.settleLostPod(ctx, sb, reason); err != nil {
 				o.Log.Error("settle a lost pod", "component", "orchestrator", "kind", "settle", "sandbox_id", sb.ID, "err", err) // the next pass sees the pod gone again and retries
+			} else {
+				o.serveQueued(ctx, sb.ID)
 			}
 			continue
 		}
@@ -2092,9 +2101,14 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 		if _, err := o.Store.RunningRun(ctx, sb.ID); err == nil {
 			continue
 		}
+		if o.queuedWhileIdle(ctx, sb) {
+			continue
+		}
 		o.Log.Info("idle timeout, sleeping", "id", sb.ID, "slug", sb.Slug, "idle", now.Sub(sb.LastActivity).Round(time.Second))
 		if _, err := o.Sleep(ctx, sb.ID, false); err != nil {
 			o.Log.Error("idle sleep", "component", "orchestrator", "kind", "sleep", "sandbox_id", sb.ID, "err", err)
+		} else if o.queuedWhileIdle(ctx, sb) {
+			o.wakeForRun(ctx, sb.ID, "")
 		}
 	}
 }
