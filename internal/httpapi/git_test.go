@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-sandbox/internal/model"
 )
@@ -83,5 +84,40 @@ func TestGitOfASandbox(t *testing.T) {
 				t.Errorf("%s: the answer's blob is left", tc.what)
 			}
 		}
+	}
+}
+
+// An answer of git is read within the memory for contents: a pod may upload 25 MiB as one.
+func TestGitAnswersTakeTheirMemoryFromTheTransfers(t *testing.T) {
+	var p *round2Pod
+	taken := make(chan func(), 1)
+	p, _ = filesPod(t, func(model.FSRequest) model.FSResult {
+		_, raw := call(t, "POST", p.s.gateway.URL+"/agent/blobs", "", `{"repo":"repo","files":[]}`, p.cert)
+		var out struct{ Name string }
+		_ = json.Unmarshal(raw, &out)
+		done, err := p.s.orch.Transfer(t.Context(), p.sb.Tenant, p.s.orch.Cfg.Files.Memory/4) // the tenant's half
+		if err != nil {
+			t.Error(err)
+			done = func() {}
+		}
+		taken <- done
+		return model.FSResult{OK: true, Blob: out.Name}
+	})
+	answered := make(chan int, 1)
+	go func() {
+		resp, _ := call(t, "GET", p.s.platform.URL+"/v1/sandboxes/"+p.sb.ID+"/git/status", "t0k", nil, nil)
+		answered <- resp.StatusCode
+	}()
+	free := <-taken
+	select {
+	case code := <-answered:
+		t.Errorf("answered %d with the tenant's memory taken", code)
+		free()
+		return
+	case <-time.After(time.Second):
+	}
+	free()
+	if code := <-answered; code != 200 {
+		t.Errorf("then %d", code)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -171,7 +172,7 @@ func pullWorld(t *testing.T) *gitWorld {
 
 func TestPullWhileARunIsActive(t *testing.T) {
 	w := pullWorld(t)
-	workingTree.Lock()
+	workingTree.Lock(t.Context())
 	w.refused(model.GitRunActive, ".", pullIt)
 	workingTree.Unlock()
 	w.ok(".", pullIt, nil)
@@ -190,7 +191,7 @@ func TestARunWaitsForAPull(t *testing.T) {
 	c := &client{base: srv.URL, http: srv.Client()}
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()
-	workingTree.Lock()
+	workingTree.Lock(t.Context())
 	done := make(chan int, 1)
 	c.traces.Store("r1", newRunTrace())
 	c.inputs.Store("r1", &inputLog{})
@@ -204,6 +205,45 @@ func TestARunWaitsForAPull(t *testing.T) {
 	}
 	if _, err := os.Stat(root + "/began"); err != nil {
 		t.Fatal("the harness did not begin after it")
+	}
+}
+
+// A run cancelled while it waits for a pull ends at once, and leaves the pull its lock.
+func TestARunCancelledWhileItWaitsForAPull(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HARNESS_CMD", "touch "+root+"/began")
+	t.Setenv("SANDBOX_REPO", "")
+	t.Setenv("SANDBOX_REPO_DIR", root)
+	t.Setenv("HOME", root)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		evs := []model.Event{}
+		if strings.HasSuffix(r.URL.Path, "/input") {
+			evs = []model.Event{{ID: 1, Type: model.EventRunCancel}}
+		}
+		_ = json.NewEncoder(rw).Encode(evs)
+	}))
+	defer srv.Close()
+	c := &client{base: srv.URL, http: srv.Client()}
+	workingTree.Lock(t.Context())
+	done := make(chan int, 1)
+	go func() { done <- execute(t.Context(), c, &model.Run{ID: "r1", Task: "x"}) }()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Errorf("exit code %d", code)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the cancelled run still waits for the pull")
+		workingTree.Unlock()
+		<-done
+		return
+	}
+	if workingTree.TryLock() {
+		t.Error("the run gave the pull's lock away")
+	}
+	workingTree.Unlock()
+	if _, err := os.Stat(root + "/began"); err == nil {
+		t.Error("the harness began")
 	}
 }
 
