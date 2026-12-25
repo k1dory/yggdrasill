@@ -52,7 +52,11 @@ func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text string, to To)
 			return err
 		}
 		run, how, wake, err = o.say(ctx, sandboxID, text, to)
-		if err == nil {
+		if errors.Is(err, store.ErrAlreadySaid) {
+			run, how, wake, _, err = o.keyedSaid(ctx, sandboxID)
+			return err
+		}
+		if err == nil && how != DeliveredInput { // that one is recorded with the delivery (saidWith)
 			o.recordSaid(ctx, sandboxID, run, how, to.Files)
 		}
 		return err
@@ -115,7 +119,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 	asleep := sb.Status == model.StatusSleeping || sb.Status == model.StatusError
 	if active != nil && !o.streamsInput(sb) {
 		if newest.Status == model.RunQueued && newest.RequestedModel == requested && newest.Settings.Same(settings) {
-			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text)
+			r, err := o.Store.AppendQueuedTask(ctx, newest.ID, "\n\n"+text, saidWith(ctx, newest.ID, to.Files))
 			if err == nil {
 				o.Touch(ctx, sandboxID)
 				return r, DeliveredInput, asleep, nil
@@ -153,7 +157,7 @@ func (o *Orchestrator) say(ctx context.Context, sandboxID, text string, to To) (
 			}
 			return r, DeliveredResumed, wake, nil
 		}
-		if err := o.input(ctx, sandboxID, active.ID, text, &requested); err != nil {
+		if err := o.input(ctx, sandboxID, active.ID, text, &requested, saidWith(ctx, active.ID, to.Files)); err != nil {
 			return nil, "", false, err
 		}
 		return active, DeliveredInput, asleep, nil

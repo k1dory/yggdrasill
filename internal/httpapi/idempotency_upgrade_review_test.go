@@ -16,9 +16,27 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// reviewPostgres opens a PostgreSQL store in a schema of its own, or skips the test without
-// SANDBOX_TEST_POSTGRES_URL (it fails instead with SANDBOX_TEST_REQUIRE_EXTERNAL).
+// reviewPostgres opens a PostgreSQL store in a schema of its own (see reviewPostgresURL).
 func reviewPostgres(t *testing.T) store.Store {
+	t.Helper()
+	return openReviewPostgres(t, reviewPostgresURL(t))
+}
+
+func openReviewPostgres(t *testing.T, dsn string) store.Store {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	st, err := store.OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// reviewPostgresURL makes a schema for the test, or skips the test without
+// SANDBOX_TEST_POSTGRES_URL (it fails instead with SANDBOX_TEST_REQUIRE_EXTERNAL).
+func reviewPostgresURL(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("SANDBOX_TEST_POSTGRES_URL")
 	if dsn == "" {
@@ -55,12 +73,7 @@ func reviewPostgres(t *testing.T) store.Store {
 	q := u.Query()
 	q.Set("search_path", schema[0])
 	u.RawQuery = q.Encode()
-	st, err := store.OpenPostgres(ctx, u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return st
+	return u.String()
 }
 
 // A multipart message stored before the content hash existed holds the SHA-256 of its raw
