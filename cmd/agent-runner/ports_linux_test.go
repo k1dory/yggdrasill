@@ -29,7 +29,7 @@ func TestListeningPortsOfThisHost(t *testing.T) {
 	near, err := net.Listen("tcp", "127.0.0.1:0")
 	mustOK(t, err)
 	defer near.Close()
-	far, err := net.Listen("tcp", "0.0.0.0:0")
+	far, err := net.Listen("tcp4", "0.0.0.0:0")
 	mustOK(t, err)
 	defer far.Close()
 	list, err := listeningPorts()
