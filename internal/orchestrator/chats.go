@@ -27,6 +27,8 @@ type To struct {
 	Model string // one of Models; "": the profile's own
 	// Settings narrow the profile for the message; nil: the profile as it is.
 	Settings *model.TurnSettings
+	// Files are the attachments written for the message: a repeated keyed request answers with them.
+	Files []string
 }
 
 // ChatKey is chat as runs and events keep it ("" for the main one); store.ErrNotFound when the

@@ -25,6 +25,22 @@ import (
 type round2Store struct {
 	store.Store
 	loseAck atomic.Int32 // that many committed batches answer with an error
+	putDown atomic.Bool  // PutIdempotent fails: the replica dies before the result is stored
+	sayDown atomic.Bool  // WithTenantLock fails: a message cannot be said
+}
+
+func (s *round2Store) WithTenantLock(ctx context.Context, tenant string, fn func(context.Context) error) error {
+	if s.sayDown.Load() {
+		return errors.New("fixture: store unavailable")
+	}
+	return s.Store.WithTenantLock(ctx, tenant, fn)
+}
+
+func (s *round2Store) PutIdempotent(ctx context.Context, rec *store.Idempotent) error {
+	if s.putDown.Load() {
+		return errors.New("fixture: store unavailable")
+	}
+	return s.Store.PutIdempotent(ctx, rec)
 }
 
 func (s *round2Store) AppendRunOutput(ctx context.Context, b *store.OutputBatch) (*store.OutputResult, error) {

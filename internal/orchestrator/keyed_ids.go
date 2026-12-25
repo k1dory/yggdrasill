@@ -142,8 +142,40 @@ func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run) error {
 // and checked under it before one; a new run is found by its keyed id as well, should the note
 // be missing. It lives as long as the reservation does.
 type saidRecord struct {
-	Run string `json:"run"`
-	How string `json:"how"`
+	Run   string   `json:"run"` // "": not delivered yet, only Files are known
+	How   string   `json:"how"`
+	Files []string `json:"files,omitempty"` // the paths its attachments were written to
+}
+
+// KeyedFiles are the paths an earlier attempt of the keyed message in ctx wrote its attachments to,
+// and whether that attempt delivered the message, which names them.
+func (o *Orchestrator) KeyedFiles(ctx context.Context, sandboxID string) (files []string, said bool, err error) {
+	seed := keyedSeed(ctx)
+	if seed == "" {
+		return nil, false, nil
+	}
+	_, note, err := o.Store.KeyedResult(ctx, seed)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, false, err
+	}
+	var rec saidRecord
+	if note != "" {
+		if err := json.Unmarshal([]byte(note), &rec); err != nil {
+			return nil, false, err
+		}
+	}
+	_, _, _, said, err = o.keyedSaid(ctx, sandboxID)
+	return rec.Files, said, err
+}
+
+// NoteKeyedFiles records them, before the message is said.
+func (o *Orchestrator) NoteKeyedFiles(ctx context.Context, files []string) error {
+	seed := keyedSeed(ctx)
+	if seed == "" || len(files) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(saidRecord{Files: files})
+	return o.Store.NoteKeyedSaid(ctx, seed, string(b))
 }
 
 // keyedSaid returns the delivery an earlier attempt of this keyed message made; said=false
@@ -157,11 +189,13 @@ func (o *Orchestrator) keyedSaid(ctx context.Context, sandboxID string) (run *mo
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, "", false, false, err
 	}
+	var rec saidRecord
 	if note != "" {
-		var rec saidRecord
 		if err := json.Unmarshal([]byte(note), &rec); err != nil {
 			return nil, "", false, false, err
 		}
+	}
+	if rec.Run != "" {
 		if run, err = o.Store.GetRun(ctx, rec.Run); err != nil {
 			return nil, "", false, false, err
 		}
@@ -188,14 +222,14 @@ func (o *Orchestrator) keyedSaid(ctx context.Context, sandboxID string) (run *mo
 
 // recordSaid notes a keyed message's delivery. On a context of its own: the delivery has
 // happened, and a client that hangs up now must not leave its retry to deliver it again.
-func (o *Orchestrator) recordSaid(ctx context.Context, sandboxID string, run *model.Run, how string) {
+func (o *Orchestrator) recordSaid(ctx context.Context, sandboxID string, run *model.Run, how string, files []string) {
 	seed := keyedSeed(ctx)
 	if seed == "" {
 		return
 	}
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	b, _ := json.Marshal(saidRecord{Run: run.ID, How: how})
+	b, _ := json.Marshal(saidRecord{Run: run.ID, How: how, Files: files})
 	if err := o.Store.NoteKeyedSaid(ctx, seed, string(b)); err != nil {
 		o.Log.Error("record keyed message delivery", "component", "idempotency", "kind", "keyed_delivery", "sandbox_id", sandboxID, "run_id", run.ID, "err", err)
 	}

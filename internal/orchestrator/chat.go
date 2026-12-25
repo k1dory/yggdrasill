@@ -53,7 +53,7 @@ func (o *Orchestrator) SayTo(ctx context.Context, sandboxID, text string, to To)
 		}
 		run, how, wake, err = o.say(ctx, sandboxID, text, to)
 		if err == nil {
-			o.recordSaid(ctx, sandboxID, run, how)
+			o.recordSaid(ctx, sandboxID, run, how, to.Files)
 		}
 		return err
 	})

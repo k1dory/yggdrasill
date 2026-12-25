@@ -443,8 +443,11 @@ paths:
         closed by itself at that moment, becomes the next run (`resume_of` the run named here): follow
         the conversation, not only the run. JSON `{text, attachments}` names workspace files
         already uploaded; multipart/form-data with a `text` field and `file` parts uploads each file
-        to `uploads/<name>` first. Attached paths are listed after the text so the agent knows where
-        to look. Supports `Idempotency-Key`.
+        to a new file in `uploads/` first, with mode 0600. A name that is taken gets a number
+        (`a.txt`, `a-2.txt`); `files` of the answer and the message itself tell the same names. When the
+        message is refused, what was written for it is deleted again. Attached paths are listed after the
+        text so the agent knows where to look. Supports `Idempotency-Key`: a repeat answers with the same
+        `files` and writes and says nothing twice; without a key it is another message.
 
         All of this is per chat. The runs of a sandbox execute one at a time, in the order they were
         queued: while another chat has one waiting, the chat in progress takes no more messages
@@ -1127,6 +1130,9 @@ paths:
         version named, with `If-None-Match: *` only when there is no such file; otherwise 412
         `version_mismatch` and the file is left alone. When it holds exactly this content already the
         answer is 200, so a write whose answer was lost can be repeated.
+
+        Allowed during a run, as are `DELETE /files` and `POST /files/move`: use `If-Match` to not
+        overwrite what the agent has written.
 
         A condition, or more than 16 MiB, needs a runner that knows them: 409 `runner_outdated`.
       parameters:

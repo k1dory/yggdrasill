@@ -262,10 +262,10 @@ func TestRunnerErasesBeforeItTakesARun(t *testing.T) {
 		want   string
 		can    []string
 	}{
-		{"erased", 0, false, "[erased 1 poll erased 2 poll]", []string{"switch-model", "erase-files"}},
-		{"cannot", 0, true, "[poll poll]", []string{"switch-model"}},
-		{"older control plane", 404, false, "[poll poll]", []string{"switch-model", "erase-files"}},
-		{"failing control plane", 503, false, "[poll poll]", []string{"switch-model"}},
+		{"erased", 0, false, "[erased 1 poll erased 2 poll]", []string{"switch-model", "turn-settings", "erase-files"}},
+		{"cannot", 0, true, "[poll poll]", []string{"switch-model", "turn-settings"}},
+		{"older control plane", 404, false, "[poll poll]", []string{"switch-model", "turn-settings", "erase-files"}},
+		{"failing control plane", 503, false, "[poll poll]", []string{"switch-model", "turn-settings"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newEraseWorld(t, session(goneSes))
