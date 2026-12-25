@@ -124,11 +124,10 @@ func (g *turnGate) mode() string {
 // before any allow rule. They write files, run commands, reach out of the pod or start work that does.
 var claudeAsks = []string{"Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Workflow", "mcp__*"}
 
-// sessionMeta is the profile's _meta with what the gate needs of Claude's options.
-func (g *turnGate) sessionMeta(profile map[string]any) (map[string]any, error) {
-	if g.agent != harness.AgentClaude {
-		return profile, nil
-	}
+// claudeMeta is the profile's _meta with Claude's options for a run with settings: its system prompt
+// and tools are this run's own (Claude records those of a session's first request, and sends them
+// again whatever a later run says), and with a gate g it asks as the gate needs.
+func claudeMeta(profile map[string]any, g *turnGate) (map[string]any, error) {
 	// A copy by JSON: the maps inside are changed.
 	meta := map[string]any{}
 	if b, err := json.Marshal(profile); err != nil {
@@ -149,17 +148,25 @@ func (g *turnGate) sessionMeta(profile map[string]any) (map[string]any, error) {
 		}
 		return o, nil
 	}
-	in := meta
-	var options map[string]any
-	for _, key := range []string{"claudeCode", "options", "settings", "permissions"} {
-		o, err := object(in, key)
-		if err != nil {
-			return nil, err
-		}
-		if key == "options" {
-			options = o
-		}
-		in = o
+	claudeCode, err := object(meta, "claudeCode")
+	if err != nil {
+		return nil, err
+	}
+	options, err := object(claudeCode, "options")
+	if err != nil {
+		return nil, err
+	}
+	options["systemPromptSnapshot"] = false
+	if g == nil {
+		return meta, nil
+	}
+	settings, err := object(options, "settings")
+	if err != nil {
+		return nil, err
+	}
+	in, err := object(settings, "permissions")
+	if err != nil {
+		return nil, err
 	}
 	ask, _ := in["ask"].([]any)
 	for _, t := range claudeAsks {
@@ -384,12 +391,29 @@ func optionMode(options []acp.SessionConfigOption) string {
 	return ""
 }
 
-// afterTimeout is the prompt that goes on after a request nobody answered, for an agent that ends
-// its turn on a refusal. maxAfterTimeout bounds them in a row.
+// An agent may end its turn on a refusal (Codex does). One that the run's permissions gave, and no
+// person, is followed by a prompt to go on: why it was refused, then goOn. maxGoOn bounds them in a row.
 const (
-	afterTimeout    = "Nobody answered the permission request in time, so the action was refused. Do not ask for it again; go on with the task without it, and say what was left out."
-	maxAfterTimeout = 5
+	stoppedByTimeout  = "Nobody answered the permission request in time, so the action was refused. "
+	stoppedBySettings = "The permissions of this message do not allow that action, so it was refused. "
+	goOn              = "Do not try it again; go on with the task without it, and say what was left out."
+	maxGoOn           = 5
 )
+
+// textSettings is the command of a harness that takes its prompt as an argument or on stdin, for a
+// run with settings; why says what of them it cannot have.
+func textSettings(cmdline string, run *model.Run) (_, why string) {
+	switch cmd := parseHarnessCommand(cmdline); {
+	case run.Settings.Permissions != nil:
+		return "", "the harness asks nothing, permissions of a message cannot hold"
+	case !cmd.runsClaude() || !strings.Contains(cmdline, "SANDBOX_INSTRUCTIONS"):
+		return "", "the harness takes no instructions beside the message"
+	case cmd.hasOption("--system-prompt-snapshot"):
+		return cmdline, ""
+	default:
+		return cmd.withArgs("--system-prompt-snapshot off"), "" // see claudeMeta
+	}
+}
 
 // settingsOf applies the run's settings to a client made from the profile.
 func (a *acpClient) settingsOf(run *model.Run, command string) error {

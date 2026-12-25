@@ -815,14 +815,12 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	if runInstructions(run) != "" {
 		cmdline = withInstructions(cmdline)
 	}
-	switch s := run.Settings; {
-	case s != nil && s.Permissions != nil:
-		c.postWhile(ctx, w.ctx, run.ID, []string{notRun("the harness asks nothing, permissions of a message cannot hold")})
-		return 1
-	case ownInstructions(run) && !strings.Contains(cmdline, "SANDBOX_INSTRUCTIONS"):
-		c.postWhile(ctx, w.ctx, run.ID, []string{notRun("the harness takes no instructions beside the message")})
-		return 1
-	case ownInstructions(run):
+	if run.Settings != nil {
+		var why string
+		if cmdline, why = textSettings(cmdline, run); why != "" {
+			c.postWhile(ctx, w.ctx, run.ID, []string{notRun(why)})
+			return 1
+		}
 		env = append(env, "SANDBOX_INSTRUCTIONS="+runInstructions(run))
 	}
 	fmt.Printf("agent-runner: run %s: a task of %d bytes\n", run.ID, len(run.Task))

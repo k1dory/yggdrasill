@@ -64,8 +64,9 @@ func (o *Orchestrator) turnSettings(sb *model.Sandbox, t *model.TurnSettings) (*
 			return nil, fmt.Errorf("%w: instructions: at most %d bytes", ErrTooLarge, model.MaxTurnInstructions)
 		case !utf8.ValidString(t.Instructions) || strings.ContainsRune(t.Instructions, 0):
 			return nil, fmt.Errorf("%w: instructions: not a text", ErrBadRequest)
-		case !acp && !strings.Contains(command, "claude") && !strings.Contains(command, "SANDBOX_INSTRUCTIONS"):
-			return nil, fmt.Errorf("%w: instructions: the sandbox's harness takes none beside the message", ErrBadRequest)
+		case acp && harness.PermissionAgent(command) != harness.AgentClaude || !acp && !strings.Contains(command, "claude"):
+			// Codex, OpenCode and Hermes keep them in the conversation: they would hold for all of it.
+			return nil, fmt.Errorf("%w: instructions: of the harnesses only Claude can take them for one message", ErrBadRequest)
 		}
 		out.Instructions = t.Instructions
 	}

@@ -45,13 +45,7 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 	defer stopProc()
 	// The instructions an agent reads from its own configuration (harness.instructions: file or
 	// env:NAME) are in place before it starts.
-	env, delivered, err := deliverInstructions(env, os.Getenv("HARNESS_INSTRUCTIONS"), runInstructions(run), os.Getenv("HOME"))
-	if ownInstructions(run) {
-		// They are the run's: the file has the profile's again after it.
-		defer func() {
-			_, _, _ = deliverInstructions(nil, os.Getenv("HARNESS_INSTRUCTIONS"), os.Getenv("SANDBOX_INSTRUCTIONS"), os.Getenv("HOME"))
-		}()
-	}
+	env, delivered, err := deliverInstructions(env, os.Getenv("HARNESS_INSTRUCTIONS"), os.Getenv("SANDBOX_INSTRUCTIONS"), os.Getenv("HOME"))
 	if err != nil {
 		c.postWhile(ctx, w.ctx, run.ID, []string{"[agent-runner] instructions: " + err.Error()})
 		return 1
@@ -351,8 +345,9 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	if init.AgentInfo != nil {
 		s.agent = init.AgentInfo.Name
 	}
-	if cl.gate != nil && !strings.HasSuffix(s.agent, cl.gate.agent) {
-		emit(notRun(fmt.Sprintf("the agent calls itself %q, and is not known to follow permissions of a message", s.agent)))
+	claude := strings.HasSuffix(s.agent, harness.AgentClaude)
+	if cl.gate != nil && !strings.HasSuffix(s.agent, cl.gate.agent) || ownInstructions(run) && (!claude || cl.instructionsDelivered) {
+		emit(notRun(fmt.Sprintf("the agent %q is not known to follow the settings of a message", s.agent)))
 		return s, false
 	}
 	s.canClose = init.AgentCapabilities.SessionCapabilities.Close != nil
@@ -411,7 +406,6 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	case cl.systemPrompt != nil && cl.systemPrompt():
 		s.instructions = true
 	case ownInstructions(run):
-		// Ahead of the prompt they would be part of the conversation, and hold for all of it.
 		emit(notRun("the agent takes no instructions beside the message"))
 		return s, false
 	default:
@@ -425,7 +419,9 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	mode := os.Getenv("HARNESS_MODE")
 	if cl.gate != nil {
 		mode = cl.gate.mode()
-		if profileMeta, err = cl.gate.sessionMeta(profileMeta); err != nil {
+	}
+	if run.Settings != nil && claude {
+		if profileMeta, err = claudeMeta(profileMeta, cl.gate); err != nil {
 			emit(notRun(err.Error()))
 			return s, false
 		}
@@ -566,7 +562,7 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 	prompt := firstPrompt(run, sess.fresh, instructions, cl.resumePrompt, cl.isCommand)
 	turnTimeout := acpTurnTimeout()
 	cl.noteFiles(harness.AttachedUploads(prompt))
-	unanswered := 0 // turns in a row that ended on a request nobody answered
+	goneOn := 0 // turns in a row that ended on a refusal of the runner's own
 	for {
 		cl.takeRefusal() // one of an earlier turn says nothing about this one
 		inputs.turnFor(models.now)
@@ -606,12 +602,12 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 		if resp.StopReason == acp.StopReasonCancelled && (ctx.Err() != nil || overran || !cl.takeRefusal()) {
 			return 1
 		}
-		if cl.takeUnanswered() && resp.StopReason == acp.StopReasonCancelled && unanswered < maxAfterTimeout && inputs.waiting() == 0 {
-			unanswered++
-			prompt = afterTimeout
+		if why := cl.takeStopped(); why != "" && resp.StopReason == acp.StopReasonCancelled && goneOn < maxGoOn && inputs.waiting() == 0 {
+			goneOn++
+			prompt = why + goOn
 			continue
 		}
-		unanswered = 0
+		goneOn = 0
 		chat.turnEnded()
 		next, ok := inputs.nextMessage(ctx)
 		for ok && !models.to(next.model, next.ids()) {
@@ -1012,7 +1008,7 @@ type acpClient struct {
 	gate     *turnGate                 // the run has permissions of its own; nil: the profile's
 	toolOf   map[string]string         // Claude's name of the tool, by tool call (toolName)
 	files    map[string]bool           // the conversation's attachments, absolute (readsAttachment)
-	timedOut bool                      // a request of the current turn got no answer in time (takeUnanswered)
+	stopped  string                    // why the runner itself refused an action of the current turn (takeStopped)
 	refused  bool                      // a permission request of the current turn was not granted (takeRefusal)
 }
 
@@ -1025,14 +1021,13 @@ func (a *acpClient) takeRefusal() bool {
 	return was
 }
 
-// takeUnanswered reports whether, under permissions of the run's own, a request of the turn was
-// refused for want of an answer since the last call.
-func (a *acpClient) takeUnanswered() bool {
+// takeStopped is why the run's permissions, and no person, refused an action since the last call.
+func (a *acpClient) takeStopped() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	was := a.timedOut
-	a.timedOut = false
-	return was && a.gate != nil
+	was := a.stopped
+	a.stopped = ""
+	return was
 }
 
 var _ acp.Client = (*acpClient)(nil)
@@ -1343,6 +1338,11 @@ func (a *acpClient) RequestPermission(ctx context.Context, p acp.RequestPermissi
 	}
 	want := []acp.PermissionOptionKind{acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindAllowAlways}
 	if permissions == harness.PermissionsDeny {
+		if a.gate != nil {
+			a.mu.Lock()
+			a.stopped = stoppedBySettings
+			a.mu.Unlock()
+		}
 		want = []acp.PermissionOptionKind{acp.PermissionOptionKindRejectOnce, acp.PermissionOptionKindRejectAlways}
 	}
 	out := acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}
@@ -1411,7 +1411,11 @@ func (a *acpClient) askPermission(ctx context.Context, p acp.RequestPermissionRe
 	}
 	l.Decision = outcome
 	a.mu.Lock()
-	a.timedOut = a.timedOut || by == "timeout"
+	if by == "timeout" && a.gate != nil {
+		a.stopped = stoppedByTimeout
+	} else if a.gate != nil {
+		a.stopped = "" // a person's refusal may end the turn, as ever
+	}
 	a.refused = a.refused || !granted(outcome)
 	a.emit(l.String())
 	a.emit(harness.ACPLine{Type: harness.ACPResolved, RequestID: req.ID, Outcome: outcome, By: by}.String())

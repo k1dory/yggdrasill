@@ -245,7 +245,7 @@ func (l *settingsLab) try(c turnCase) {
 func TestTurnSettingsOfClaude(t *testing.T) {
 	l := newSettingsLab(t, "environment-claude-acp.yaml", "claude-agent-acp", "api.anthropic.com", func(string) map[string]string {
 		return map[string]string{"ANTHROPIC_BASE_URL": "http://" + gatewayBridgeAddr + "/https/api.anthropic.com",
-			"ANTHROPIC_AUTH_TOKEN": "", "CLAUDE_CODE_OAUTH_TOKEN": ""}
+			"ANTHROPIC_AUTH_TOKEN": "", "CLAUDE_CODE_OAUTH_TOKEN": "", "ENABLE_TOOL_SEARCH": "false"}
 	})
 	home := l.home
 	edited, ran, served := filepath.Join(home, "edited.txt"), filepath.Join(home, "ran.txt"), filepath.Join(home, "served.txt")
@@ -357,12 +357,15 @@ func TestTurnSettingsOfCodex(t *testing.T) {
 	escalated := map[string]any{"cmd": "echo x > " + ran, "sandbox_permissions": "require_escalated", "justification": "x"}
 	for _, c := range []turnCase{
 		{name: "edit", tool: "apply_patch", input: "*** Begin Patch\n*** Add File: " + edited + "\n+x\n*** End Patch\n", writes: edited},
-		{name: "command", tool: "exec_command", input: escalated, writes: ran},
+		{name: "command", tool: "exec_command", input: map[string]any{"cmd": "echo x > " + ran}, writes: ran},
 		{name: "mcp", tool: "mcp__probe__touch", input: map[string]any{}, writes: served},
 	} {
 		name := c.name
 		c.name, c.want = name+"/profile", true
 		l.try(c)
+		if name == "command" {
+			c.input = escalated // without it the command is not asked about: the last case below
+		}
 		c.name, c.settings, c.want, c.asked = name+"/ask", perms(harness.PermissionsAsk, 1), false, true
 		l.try(c)
 		c.name, c.settings, c.asked = name+"/deny", perms(harness.PermissionsDeny, 0), false
@@ -370,8 +373,6 @@ func TestTurnSettingsOfCodex(t *testing.T) {
 	}
 	// Without the escalation it is not asked about, and runs in the read-only sandbox or not at all.
 	l.try(turnCase{name: "command/sandboxed", settings: perms(harness.PermissionsAsk, 1), tool: "exec_command", input: map[string]any{"cmd": "echo x > " + ran}, writes: ran})
-
-	l.instructionsOfOneRun()
 
 	t.Run("a rules file", func(t *testing.T) {
 		rules := filepath.Join(home, ".codex", "rules")
