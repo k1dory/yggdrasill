@@ -21,6 +21,7 @@ const (
 	ACPToolCall   = "acp.tool_call"   // a tool call the agent started: title, kind, status, diffs
 	ACPToolUpdate = "acp.tool_update" // progress of a tool call: status, diffs
 	ACPPermission = "acp.permission"  // a permission the agent asked for and the runner's decision
+	ACPTurnStart  = "acp.turn_start"  // turn: the agent was given a prompt
 	ACPTurnEnd    = "acp.turn_end"    // stop_reason: the prompt turn is over
 	// What the agent reports besides its messages and tool calls.
 	ACPThought     = "acp.thought"      // text: the agent's reasoning before a message (its chunks joined)
@@ -89,6 +90,8 @@ type ACPLine struct {
 	Locations       []ACPLocation   `json:"locations,omitempty"`
 	// Undelivered: the messages, as the ids of their events (the ids of the conversation's turns).
 	Messages []int64 `json:"messages,omitempty"`
+	// Turn is on every line written during a turn (TurnOf).
+	Turn *Turn `json:"turn,omitempty"`
 }
 
 // ACPCommand is one slash command an agent offers.

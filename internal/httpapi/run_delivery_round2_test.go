@@ -94,7 +94,7 @@ func round2PodOf(t *testing.T, s *stack) *round2Pod {
 	base := s.orch.Store
 	st := &round2Store{Store: base}
 	s.orch.Store = st
-	api, gw := s.platform.URL, s.gateway.URL
+	api := s.platform.URL
 	resp, body := call(t, "POST", api+"/v1/sandboxes", "t0k", map[string]any{"name": "r2", "slug": "backend-dev", "owner": "alice"}, nil)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create: %d %s", resp.StatusCode, body)
@@ -102,15 +102,7 @@ func round2PodOf(t *testing.T, s *stack) *round2Pod {
 	p := &round2Pod{s: s, st: st, base: base}
 	_ = json.Unmarshal(body, &p.sb)
 	s.tokens["r2-token"] = registrar.PodInfo{Name: "agent-r2", SandboxID: p.sb.ID, Slug: "backend-dev", Tenant: "alice"}
-	_, csr, _ := ca.NewCSR("backend-dev")
-	_, body = call(t, "POST", gw+"/bootstrap", "r2-token", registrar.BootstrapRequest{CSR: string(csr)}, nil)
-	var boot registrar.BootstrapResponse
-	_ = json.Unmarshal(body, &boot)
-	blk, _ := pem.Decode([]byte(boot.Cert))
-	if blk == nil {
-		t.Fatalf("bootstrap: %s", body)
-	}
-	p.cert = map[string]string{identity.HeaderCertDER: base64.StdEncoding.EncodeToString(blk.Bytes)}
+	p.bootstrap(t)
 	resp, body = call(t, "POST", api+"/v1/sandboxes/"+p.sb.ID+"/runs", "t0k", map[string]string{"task": "once"}, nil)
 	var run model.Run
 	if err := json.Unmarshal(body, &run); err != nil || run.ID == "" {
@@ -118,6 +110,20 @@ func round2PodOf(t *testing.T, s *stack) *round2Pod {
 	}
 	p.runID = run.ID
 	return p
+}
+
+// bootstrap gets the pod its certificate, also that of the pod after a rollout.
+func (p *round2Pod) bootstrap(t *testing.T) {
+	t.Helper()
+	_, csr, _ := ca.NewCSR("backend-dev")
+	_, body := call(t, "POST", p.s.gateway.URL+"/bootstrap", "r2-token", registrar.BootstrapRequest{CSR: string(csr)}, nil)
+	var boot registrar.BootstrapResponse
+	_ = json.Unmarshal(body, &boot)
+	blk, _ := pem.Decode([]byte(boot.Cert))
+	if blk == nil {
+		t.Fatalf("bootstrap: %s", body)
+	}
+	p.cert = map[string]string{identity.HeaderCertDER: base64.StdEncoding.EncodeToString(blk.Bytes)}
 }
 
 func (p *round2Pod) headers(kv ...string) map[string]string {

@@ -72,7 +72,7 @@ func (s *draftShown) frames(d *store.RunPartial) (out []model.MessagePartial) {
 	if len(text) == from {
 		return out
 	}
-	s.MessagePartial = model.MessagePartial{RunID: d.RunID, MessageKey: d.MessageKey, Kind: d.Kind, Offset: from, Text: string(text[from:])}
+	s.MessagePartial = model.MessagePartial{RunID: d.RunID, MessageKey: d.MessageKey, Kind: d.Kind, Offset: from, Text: string(text[from:]), TurnN: harness.DraftTurn(d.MessageKey)}
 	s.sent = len(text)
 	return append(out, s.MessagePartial)
 }

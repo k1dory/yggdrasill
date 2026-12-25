@@ -483,6 +483,7 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   | `acp.tool_call`   | `tool_call_id`, `title`, `kind`, `status`, `diffs[]` (`path`, `change`, `old_path`, `old_text`, `new_text`, `old_size`, `new_size`, `truncated`), `diffs_replace` | `tool` |
   | `acp.tool_update` | `tool_call_id`, `status`, `diffs[]`, `diffs_replace`       | `log` |
   | `acp.permission`  | `tool_call_id`, `title`, `decision`, `diffs[]`, `diffs_replace` | `log` |
+  | `acp.turn_start`  | — (its `turn`): the agent was given a prompt               | `log` |
   | `acp.turn_end`    | `stop_reason`                                             | ends the turn (`chat_idle` counts from here) |
   | `acp.thought`     | `text` (the agent's reasoning before a message, its chunks joined) | `log` |
   | `acp.plan`        | `entries[]` (`content`, `status`, `priority`): the whole plan each time it changes | `log` |
@@ -492,6 +493,11 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   | `acp.request`     | `request` (`request_id`, `kind`: permission / form / url, `title`, `message`, `options[]` (`option_id`, `name`, `kind`), `schema`, `url`), `diffs[]` | `request` (with `data`) |
   | `acp.request_resolved` | `request_id`, `outcome`, `by`                        | `resolved` (with `data`) |
   | `acp.commands`    | `commands[]` (`name`, `description`, `hint`): the agent's slash commands, the whole list each time it changes | `commands` (with `data`) |
+
+  Every line written during a turn, its `usage` line too, ends with `turn`: `n`, the number of the turn in
+  the run, and what it answers: `task` (the run's own), `inputs` (the ids of the input events, one more
+  when a message joins by steering) or `resumes` (the run a rollout interrupted). A line without it was
+  written between two turns or by a runner of an older release.
 
   Notices and compaction updates come only to a client that advertises
   `clientCapabilities.session.notices` / `.compaction`, which the runner does (the SDK cannot
@@ -645,8 +651,23 @@ restarts and replicas and needs no second store. Each turn is `{id, run_id, role
 `id` is the event the turn came from; `?after=<id>` and the SSE `Last-Event-ID` continue from
 there, and `X-Next-Cursor` on a page is the last event scanned (turns are a subset of events).
 
+**Which message is it about?** One run holds many messages, so `run_id` does not say. Whatever an ACP agent
+writes during a turn has `turn: {n, message_ids, resumes}` (also `log` lines, so `acp.turn_start` and
+`acp.turn_end` of `?raw=true`; a `partial` frame has `turn_n`). A message is answered by the lines that name its
+`message_id`, and its answer is over at the `acp.turn_end` that names it. This holds from any cursor and on any
+replica: nothing before it has to be read. Four things to know:
+
+- After a forced rollout the interrupted turn goes on in a new run. Its lines have `resumes`, the interrupted
+  run, and the `message_ids` of the interrupted turn: it is the rest of the same answer, not a new one. The run
+  is there once the old pod is gone: until then the interrupted run is `cancelled` and the sandbox
+  `stopping`, then `waking`. With `resume: false` in the rollout nothing goes on.
+- A message that joins a turn by steering is named from that line on, beside the ones before it.
+- When an agent ends its turn on a refusal and the runner has it go on, the next turn (`n` + 1) has the same
+  `message_ids`; the one before it ended with `stop_reason: cancelled`.
+- Without `turn` (another harness, a sandbox whose agent image is older) it is not known: go by the order.
+
 With `?partial=true` the stream also carries the text an ACP agent is writing, up to four times a
-second, less often as it gets long: `event: partial` with `{run_id, message_key, kind, offset, text}`, `kind` being `message` or
+second, less often as it gets long: `event: partial` with `{run_id, turn_n, message_key, kind, offset, text}`, `kind` being `message` or
 `thought`. The client keeps the first `offset` characters (code points, not UTF-16 units) of the draft
 `message_key` and appends `text`; `offset: 0` starts it anew. The `assistant` turn with the same
 `message_key` replaces the draft; a frame that still comes under that key is to be ignored. A thought has no turn: another draft or `done: true` ends it.

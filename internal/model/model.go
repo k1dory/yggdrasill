@@ -486,6 +486,18 @@ type Message struct {
 	MessageID string            `json:"message_id,omitempty"`
 	State     string            `json:"state,omitempty"` // when the turn was read
 	Client    map[string]string `json:"client,omitempty"`
+	// Turn is the agent's turn that everything it wrote is part of; nil: not known (MessageTurn).
+	Turn *MessageTurn `json:"turn,omitempty"`
+}
+
+// MessageTurn is one turn of the agent in a run, from its prompt to its end, and what it answers. A
+// harness that is not ACP and a runner of an older release do not tell their turns apart.
+type MessageTurn struct {
+	N int `json:"n"` // the run's turns, from 1
+	// MessageIDs are the messages (SentMessage) it answers as far as is known by this line: one sent
+	// while it runs may join it. Empty: it answers none that has an id.
+	MessageIDs []string `json:"message_ids"`
+	Resumes    string   `json:"resumes,omitempty"` // the run whose interrupted turn it goes on with
 }
 
 // MessagePartial is the data of an `event: partial` frame of messages/stream: Text continues the
@@ -498,6 +510,7 @@ type MessagePartial struct {
 	Offset     int    `json:"offset"`
 	Text       string `json:"text"`
 	Done       bool   `json:"done,omitempty"`
+	TurnN      int    `json:"turn_n,omitempty"` // MessageTurn.N of the run, 0: not known
 }
 
 // Message roles.

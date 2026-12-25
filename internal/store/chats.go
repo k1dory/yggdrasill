@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,7 +25,13 @@ type Chats interface {
 	// LastSandboxEventID is the id of the sandbox's newest event, 0 without any: a reader of one
 	// chat that found nothing up to it goes on from there.
 	LastSandboxEventID(ctx context.Context, sandboxID string) (int64, error)
+	// LastTurnLine is the last output line of the run before event id before that names its turn
+	// (harness.Turn), "" without any.
+	LastTurnLine(ctx context.Context, sandboxID, runID string, before int64) (string, error)
 }
+
+// turnField is how a line that names its turn has it. In a text the quotes would be escaped.
+const turnField = `"turn":{"n":`
 
 // ErrTooMany is returned when a bounded collection is full.
 var ErrTooMany = errors.New("too many")
@@ -93,6 +100,26 @@ func (p *Postgres) RenameChat(ctx context.Context, sandboxID, id, title string) 
 func (p *Postgres) LastSandboxEventID(ctx context.Context, sandboxID string) (id int64, err error) {
 	err = p.pool.QueryRow(ctx, `SELECT COALESCE(max(id), 0) FROM events WHERE sandbox_id=$1`, sandboxID).Scan(&id)
 	return id, err
+}
+
+func (p *Postgres) LastTurnLine(ctx context.Context, sandboxID, runID string, before int64) (line string, err error) {
+	err = p.pool.QueryRow(ctx, `SELECT data FROM events WHERE sandbox_id=$1 AND type=$2 AND run_id=$3 AND id < $4
+		AND strpos(data, $5) > 0 ORDER BY id DESC LIMIT 1`, sandboxID, model.EventRunOutput, runID, before, turnField).Scan(&line)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return line, err
+}
+
+func (m *Memory) LastTurnLine(_ context.Context, sandboxID, runID string, before int64) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range slices.Backward(m.events) {
+		if e.SandboxID == sandboxID && e.RunID == runID && e.Type == model.EventRunOutput && e.ID < before && strings.Contains(e.Data, turnField) {
+			return e.Data, nil
+		}
+	}
+	return "", nil
 }
 
 func (m *Memory) CreateChat(_ context.Context, c *model.Chat, max int) error {
