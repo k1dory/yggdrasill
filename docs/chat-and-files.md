@@ -248,6 +248,12 @@ link does not lead out of an allowed directory, or around a denied one. A rule n
 With `ask` or `deny`, the message's or the profile's, Claude reads the attachments of the conversation
 without a question: those files alone, by their exact paths, and not through links.
 
+Upgrade: use `instructions` and `permissions` only when every replica of the control plane is of a
+release that has them. An older replica answers 500 to the runner that asks it for such a run; the
+runner asks again every 5 seconds until a newer replica answers, and the sandbox's queue waits
+meanwhile. Before going back to an older release, cancel the queued runs that carry these settings:
+under it they wait until they are cancelled.
+
 ### One message: its id, state and cancelling it
 
 The answer to `POST /messages` has a `message_id`. The same id is on the message's turn in the history
