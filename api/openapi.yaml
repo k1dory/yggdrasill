@@ -339,6 +339,8 @@ paths:
                 task: { type: string, description: Task text handed to the harness }
                 model: { type: string, description: "One of `GET /v1/sandboxes/{id}/models`; anything else is a 400. Absent: the profile's own model" }
                 chat: { type: string, description: "A chat of the sandbox (`GET /v1/sandboxes/{id}/chats`), 404 when it has none such. Absent: `main`" }
+                instructions: { type: string, description: "For the run that carries it: added after the profile's instructions in the agent's system prompt, no part of the conversation. At most 32 KiB (413). Claude only, 400 with another harness" }
+                permissions: { $ref: "#/components/schemas/TurnPermissions" }
       responses:
         "202":
           description: Queued
@@ -448,6 +450,9 @@ paths:
         queued: while another chat has one waiting, the chat in progress takes no more messages
         (they become its next run, behind that one) and its run ends after its turn.
 
+        `instructions` and `permissions` hold for one run: a message whose settings differ from the run in
+        progress is queued as the next run of the session (`resumed`), and later messages wait behind it.
+
         Limits: a JSON body is at most 1 MiB; a multipart body carries at most 50 `file` parts of
         25 MiB each and 200 MiB together (settings of the server). Over any is 413, before a file is
         written.
@@ -463,6 +468,8 @@ paths:
                 attachments: { type: array, items: { type: string }, description: "Workspace paths (relative to /workspace)" }
                 model: { type: string, description: "One of `GET /v1/sandboxes/{id}/models`; anything else is a 400. Absent: the profile's own model, whatever the message before asked for" }
                 chat: { type: string, description: "A chat of the sandbox (`GET /v1/sandboxes/{id}/chats`), 404 when it has none such. Absent: `main`" }
+                instructions: { type: string, description: "For the run that carries it: added after the profile's instructions in the agent's system prompt, no part of the conversation. At most 32 KiB (413). Claude only, 400 with another harness" }
+                permissions: { $ref: "#/components/schemas/TurnPermissions" }
           multipart/form-data:
             schema:
               type: object
@@ -471,6 +478,8 @@ paths:
                 file: { type: array, items: { type: string, format: binary } }
                 model: { type: string, description: As in the JSON body }
                 chat: { type: string, description: As in the JSON body }
+                instructions: { type: string, description: As in the JSON body }
+                permissions: { type: string, description: "The JSON object of the JSON body's `permissions`" }
       responses:
         "202":
           description: Accepted
@@ -2659,11 +2668,13 @@ paths:
           schema: { type: string, default: 30s }
         - name: X-Runner-Can
           in: header
-          schema: { type: string, enum: [switch-model, erase-files] }
+          schema: { type: string, enum: [switch-model, erase-files, turn-settings] }
           description: |
             What the runner's release can do. `switch-model`: it starts a run on its `requested_model`
             and puts an ACP agent on the `model` of an `input` event. Without it a run that asks for a
             model fails at once with an `acp.model` line instead of being answered by another model.
+            `turn-settings` (a header line of its own): it holds a run to its `settings`; without it a run
+            that has them fails at once, and the conversation says so.
             `erase-files` (a header line of its own): the answer is 204, at once and without a run, while
             `GET /agent/erasures` has something; the runner erases that and asks again. One that could
             not erase leaves the value out, and gets its runs.
@@ -3344,6 +3355,8 @@ components:
         usage_by_model: { type: array, items: { $ref: "#/components/schemas/Usage" }, description: "`usage` split by model, when the run used more than one; `usage.model` is then the last one" }
         requested_model: { type: string, description: "The model the run was asked to start on; absent: the profile's own" }
         chat_id: { type: string, description: "The chat it is part of; absent: `main`" }
+        settings: { $ref: "#/components/schemas/TurnSettings" }
+        chat_files: { type: array, items: { type: string }, description: "To the runner only: the conversation's attachments, which the agent reads without asking" }
         erased_at: { type: string, format: date-time, description: "Its conversation was deleted: `task` is empty, there is no `session`, what it cost stays" }
         agent_version: { type: string, description: "Agent image that executed the run" }
         agent_ref: { type: string, description: "Catalogue revisions the run executed under, fixed when it was claimed" }
@@ -3357,6 +3370,24 @@ components:
         started_at: { type: string, format: date-time, nullable: true }
         finished_at: { type: string, format: date-time, nullable: true }
         attempt: { type: integer, description: "How many times the run was handed to a runner; the runner sends it back as X-Run-Attempt" }
+    TurnSettings:
+      type: object
+      description: "What the run's messages add to the profile. Absent: nothing; left out of the list of runs; erased with the conversation"
+      properties:
+        instructions: { type: string }
+        permissions: { $ref: "#/components/schemas/TurnPermissions" }
+    TurnPermissions:
+      type: object
+      additionalProperties: false
+      description: |
+        For the run that carries the message, and only narrower than the profile's. 400 when the sandbox's
+        harness cannot be held to them: Claude and Codex over ACP can, the tool lists are Claude's only
+        (docs/chat-and-files.md says what is stopped).
+      properties:
+        mode: { type: string, enum: [allow, ask, deny], description: "How the agent's edits, commands and MCP calls are answered; absent: as the profile says. One that gives more than the profile is a 400" }
+        ask_timeout: { type: integer, minimum: 1, maximum: 3600, description: "With `ask`: seconds a request waits for a person; then the action is refused and the turn goes on. Absent: as the profile says" }
+        allow_tools: { type: array, maxItems: 64, items: { type: string }, description: "The agent has these tools only: a name, `mcp__server__tool`, or `Edit(path)`, `Write(path)` with a pattern relative to the agent's directory (`**` any path, `*` any name)" }
+        deny_tools: { type: array, maxItems: 64, items: { type: string }, description: "The agent does not have these; the same form. Goes before `allow_tools`" }
     Launch:
       type: object
       description: The environment profile rendered at creation, kept on the sandbox; every pod of the sandbox starts with it

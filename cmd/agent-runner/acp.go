@@ -1328,7 +1328,7 @@ func (a *acpClient) RequestPermission(ctx context.Context, p acp.RequestPermissi
 	switch {
 	case a.gate != nil && !a.gate.permits(tool, p.ToolCall):
 		permissions = harness.PermissionsDeny
-	case permissions != harness.PermissionsAllow && tool == "Read" && a.readsAttachment(p.ToolCall):
+	case permissions != harness.PermissionsAllow && a.readsAttachment(ctx, p.ToolCall):
 		permissions = harness.PermissionsAllow
 	}
 	if permissions == harness.PermissionsAsk {

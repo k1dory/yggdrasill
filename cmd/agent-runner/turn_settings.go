@@ -250,9 +250,6 @@ func claudeTool(meta map[string]any) (tool string) {
 }
 
 func (a *acpClient) nameToolLocked(id string, meta map[string]any) {
-	if a.gate == nil {
-		return
-	}
 	if tool := claudeTool(meta); tool != "" {
 		if a.toolOf == nil {
 			a.toolOf = map[string]string{}
@@ -338,12 +335,12 @@ func (a *acpClient) noteFiles(uploads []string) {
 
 // readsAttachment: the Read asked about is of one of the conversation's attachments, by its exact path and
 // the file itself, not a link.
-func (a *acpClient) readsAttachment(call acp.ToolCallUpdate) bool {
+func (a *acpClient) readsAttachment(ctx context.Context, call acp.ToolCallUpdate) bool {
 	file := calledFile(call)
 	a.mu.Lock()
 	known := a.files[file]
 	a.mu.Unlock()
-	if !known {
+	if !known || a.toolName(ctx, call) != "Read" {
 		return false
 	}
 	at, err := filepath.EvalSymlinks(file)
