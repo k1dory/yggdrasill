@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -427,7 +428,8 @@ type Store interface {
 	RunningRun(ctx context.Context, sandboxID string) (*model.Run, error)
 	// AppendQueuedTask adds text to the task of a run that is still queued and returns the run;
 	// ErrConflict once it has been claimed (the harness may already have read its task).
-	AppendQueuedTask(ctx context.Context, runID, text string) (*model.Run, error)
+	// said, when not nil, is recorded in the same transaction (see KeyedSaid).
+	AppendQueuedTask(ctx context.Context, runID, text string, said *KeyedSaid) (*model.Run, error)
 
 	// AppendEvent stores e and sets its ID. Ids grow in commit order: an event is visible to
 	// readers only after every event with a smaller id is, so a reader that pages by id
@@ -623,6 +625,29 @@ var (
 	_ CredentialNames = (*Postgres)(nil)
 )
 
+// KeyedSaid is the delivery of a keyed message, for the store to record on the reservation with
+// that seed in the transaction that delivers it: there is never one without the other, whatever
+// became of the attempt. Until that transaction ends the reservation's row is locked, so nobody
+// takes the key over before its outcome is known. A reservation that has a delivery takes no
+// second one: ErrAlreadySaid, and nothing is delivered. One that is gone (its key expired) keeps
+// no record and refuses nothing.
+type KeyedSaid struct {
+	Seed string
+	Note string // a JSON object; "run" names the run that carries the message
+}
+
+// ErrAlreadySaid: an attempt under this Idempotency-Key has delivered the message.
+var ErrAlreadySaid = errors.New("the message was delivered already")
+
+// saidRun is the run a note says the message went to, "" for a note without a delivery.
+func saidRun(note string) string {
+	var said struct {
+		Run string `json:"run"`
+	}
+	_ = json.Unmarshal([]byte(note), &said)
+	return said.Run
+}
+
 // KeyedResults are what the attempts of one Idempotency-Key request did, recorded on its
 // reservation (found by its Seed) and gone with it: no attempt can ask once the key expired,
 // and while it lives they survive a takeover, a release and the deletion of what was created.
@@ -637,7 +662,9 @@ type KeyedResults interface {
 	// KeyedResult returns what the seed's reservation recorded: the sandbox created, the
 	// delivery of a message (NoteKeyedSaid). ErrNotFound when no reservation has the seed.
 	KeyedResult(ctx context.Context, seed string) (created, said string, err error)
-	// NoteKeyedSaid records how the seed's message was delivered.
+	// NoteKeyedSaid records how the seed's message was delivered. A message that joins an
+	// existing run is recorded with its delivery instead (KeyedSaid). A note without a run, or
+	// with another one, does not replace a delivery: ErrAlreadySaid.
 	NoteKeyedSaid(ctx context.Context, seed, said string) error
 	// CreateKeyedRun is CreateRun and AppendEvent of e (the run's run.queued) in one
 	// transaction: a keyed run an attempt finds always has the event the conversation's user
