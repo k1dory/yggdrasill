@@ -1339,20 +1339,22 @@ const (
 	CodeUnavailable  = "unavailable"
 	CodeInvalid      = "invalid" // 422: the request was understood and refused by validation
 
-	CodeInvalidPlan       = "invalid_plan"          // 422: a bundle does not validate; the plan is attached
-	CodeNothingToRollBack = "nothing_to_roll_back"  // 422: the rollback would change nothing
-	CodeUnreachable       = "unreachable"           // 502: a Git repository could not be read
-	CodeCredential        = "credential"            // 422: the credential a spec names is not available
-	CodeStopped           = "stopped"               // 409: an apply of a sync did not finish
-	CodeRateLimited       = "rate_limited"          // 429: too many attempts from this address
-	CodeCursorExpired     = "cursor_expired"        // 410: events after the cursor were deleted (event retention)
-	CodePreviewTaken      = "preview_host_taken"    // 409: another sandbox holds the preview host
-	CodeServicePort       = "service_port_taken"    // 409: another service of the sandbox has the port
-	CodeNotKept           = "conversation_not_kept" // 403: conversations of deleted sandboxes are not kept (sandbox.deleted_conversations)
-	CodeRunnerOutdated    = "runner_outdated"       // 409: the sandbox's runner keeps no services, or cannot do the file operation
-	CodeVersionMismatch   = "version_mismatch"      // 412: the file is not of the version the request names
-	CodeNotEmpty          = "directory_not_empty"   // 409: deleting a directory needs recursive
-	CodeTargetExists      = "target_exists"         // 409: a rename never replaces
+	CodeInvalidPlan       = "invalid_plan"         // 422: a bundle does not validate; the plan is attached
+	CodeNothingToRollBack = "nothing_to_roll_back" // 422: the rollback would change nothing
+	CodeUnreachable       = "unreachable"          // 502: a Git repository could not be read
+	CodeCredential        = "credential"           // 422: the credential a spec names is not available
+	CodeStopped           = "stopped"              // 409: an apply of a sync did not finish
+	CodeRateLimited       = "rate_limited"         // 429: too many attempts from this address
+	CodeCursorExpired     = "cursor_expired"       // 410: events after the cursor were deleted (event retention)
+	CodePreviewTaken      = "preview_host_taken"   // 409: another sandbox holds the preview host
+	CodeServicePort       = "service_port_taken"   // 409: another service of the sandbox has the port
+	CodeRunnerOutdated    = "runner_outdated"      // 409: the sandbox's runner keeps no services, or cannot do the file operation
+	CodeVersionMismatch   = "version_mismatch"     // 412: the file is not of the version the request names
+	CodeNotEmpty          = "directory_not_empty"  // 409: deleting a directory needs recursive
+	CodeTargetExists      = "target_exists"        // 409: a rename never replaces
+
+	// 403: conversations of deleted sandboxes are not kept here (sandbox.deleted_conversations)
+	CodeNotKept = "conversation_not_kept"
 	// Those of /git are the runner's: gitConflicts (409) and model.GitNoRepository (404).
 )
 
