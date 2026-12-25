@@ -568,7 +568,8 @@ client ── GET /files?path=repo ──▶ sandboxd ── fs.request event �
 - **write** stores the body as a transfer blob first; the runner fetches it
   (`GET /agent/blobs/{name}`) and writes the file atomically, creating parent directories.
   A file that exists keeps its permissions; a new one gets `?mode=` (octal, `0644` without it).
-  `PUT /files/content` and message attachments (`uploads/<name>`) use it.
+  `PUT /files/content` and message attachments use it. An attachment is always a new file in
+  `uploads/`, mode 0600: when `a.txt` is taken it becomes `a-2.txt`, and `files` in the answer says so.
 
 Paths are relative to `/workspace` (a leading `/workspace/` is accepted). Every operation is
 performed through `os.Root` opened on the workspace: a path with a `..` segment is refused
@@ -602,6 +603,8 @@ within one tick of the kernel's clock (milliseconds) that keep the size may shar
   directory with everything in it. `If-Match` as above.
 - `POST /files/move` with `{"from", "to", "version"}` renames a file, a link or a directory, never
   over something that exists (409 `target_exists`).
+
+All three are allowed while a run is active; a version is what protects the agent's work and yours.
 
 Between the check of a version and the replacement of the file there are microseconds in which the
 agent, which writes past the API, may still write. That there is no file is decided by the kernel in
