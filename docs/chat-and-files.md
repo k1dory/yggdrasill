@@ -424,6 +424,15 @@ calls (`acpx.Dial`, `Conn.Steer`, `acpx.Configure`, `acpx.SessionMeta`).
   Codex ignores `OPENAI_BASE_URL`), and the MCP servers an ACP
   agent gets in `session/new` are already bridge URLs. It reaches nothing the pod could not:
   the certificate is the pod's own and the network lock still admits only the gateway.
+- **Which run calls.** The MCP servers a run gets have addresses of its own,
+  `http://127.0.0.1:4480/run/<run>/https/<host>/<path>`. When the run is this sandbox's and in
+  progress, the gateway adds `X-Agent-Run` and `X-Agent-Chat` (`main` for the main chat) to what the
+  server receives, beside `X-Agent-Sandbox`. Any other call has neither: one of a service of the
+  sandbox, of a process an ended run left behind, through a runner of an older release. The gateway
+  removes both headers from what the sandbox sends. What they are good for: the sandbox comes from the
+  certificate and cannot be forged; the run is what the pod says, so a process in the sandbox can name
+  another run of the same sandbox that is in progress, and never one of another sandbox. Use them to
+  tell conversations apart, not as a right one chat has and another has not.
 - **OpenCode** (`command: opencode acp`, `examples/catalog/environment-opencode-acp.yaml`) is an
   ACP agent itself: it loads sessions (a conversation continues across runs), takes the MCP
   connections over HTTP and needs no `auth_method` with a provider key in its environment. Its

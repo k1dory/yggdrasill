@@ -218,7 +218,7 @@ func TestRealCaddyGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	az := &authz.Handler{Policies: services.Guard, Secrets: secretStore, Checker: reg, Toucher: orch, Recorder: orch,
+	az := &authz.Handler{Policies: services.Guard, Secrets: secretStore, Checker: reg, Toucher: orch, Recorder: orch, Runs: orch,
 		Quiet: map[string]bool{"api.sandbox.internal": true}}
 	gw := httptest.NewServer((&httpapi.Gateway{Orch: orch, Registrar: reg, Authz: az, MCP: &mcpproxy.Handler{Authz: az, Hosts: services.Guard}}).Routes())
 	defer gw.Close()
@@ -451,6 +451,8 @@ func TestRealCaddyGateway(t *testing.T) {
 	if allow != 5 || deny != 2 { // the subscription call is the fifth allow
 		t.Fatalf("egress trace: allow=%d deny=%d", allow, deny)
 	}
+
+	t.Run("RunOfACall", func(t *testing.T) { runOfACall(t, st, sb, run.ID, agent, get) })
 
 	// --- self-service MCP: a host nobody put in a policy file or a manifest ------------------
 	// The admin allows alice the host (tenant settings), alice declares the MCP server as a

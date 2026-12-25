@@ -379,7 +379,7 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	// harness.mcp: always passes the servers to an agent that takes them without declaring MCP
 	// over HTTP (Hermes); auto (the default) only to one that declares it.
 	httpMCP := init.AgentCapabilities.McpCapabilities.Http || os.Getenv("HARNESS_MCP") == harness.MCPAlways
-	servers, skipped := acpMCPServers(os.Getenv("SANDBOX_MCP_SERVERS"), httpMCP)
+	servers, skipped := acpMCPServers(runMCPServers(os.Getenv("SANDBOX_MCP_SERVERS"), run.ID), httpMCP)
 	if skipped > 0 {
 		notice("%d mcp server(s) not passed: the agent does not declare MCP servers over HTTP (spec.harness.mcp: always passes them anyway)", skipped)
 	}
