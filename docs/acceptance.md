@@ -105,7 +105,10 @@ DNS the moment the address moves to it.
   their identities and the gateway configuration do not depend on the control plane being up;
   a run's `/finish` is retried until acknowledged, and the runner takes no other run before;
   its output waits in a bounded spool in the pod and is retried as well). Migrations run at
-  start, are idempotent and are safe to run from several replicas. Nothing on the gateway nodes' disks matters with
+  start, are idempotent and are safe to run from several replicas: one migrates, the others wait
+  for it. A replica that has not started within `gateway.startupSeconds` (600) is restarted, and an
+  unfinished step begins again: raise it before an upgrade of a large database on slow disks,
+  and give `helm upgrade --wait` a `--timeout` as long. Nothing on the gateway nodes' disks matters with
   `ca.source: db`.
 - **Backup.** With `ca.source: db` the database holds everything the control plane needs:
   catalogue, sandboxes, runs, keys, applies, the agent CA and the gateway root (their keys
