@@ -107,6 +107,7 @@ func (c *client) doHeader(ctx context.Context, method, path string, body []byte,
 	c.stampRun(req)
 	if strings.HasPrefix(path, "/agent/runs/next") {
 		req.Header.Set("X-Runner-Can", "switch-model")
+		req.Header.Add("X-Runner-Can", "turn-settings")
 		if c.erased.Load() {
 			req.Header.Add("X-Runner-Can", "erase-files")
 		}
@@ -811,8 +812,18 @@ func execute(ctx context.Context, c *client, run *model.Run) int {
 	}
 	// The agent definition's instructions are what makes a task like "triage the new incidents"
 	// mean something: without them the harness sees the task text alone.
-	if os.Getenv("SANDBOX_INSTRUCTIONS") != "" {
+	if runInstructions(run) != "" {
 		cmdline = withInstructions(cmdline)
+	}
+	switch s := run.Settings; {
+	case s != nil && s.Permissions != nil:
+		c.postWhile(ctx, w.ctx, run.ID, []string{notRun("the harness asks nothing, permissions of a message cannot hold")})
+		return 1
+	case ownInstructions(run) && !strings.Contains(cmdline, "SANDBOX_INSTRUCTIONS"):
+		c.postWhile(ctx, w.ctx, run.ID, []string{notRun("the harness takes no instructions beside the message")})
+		return 1
+	case ownInstructions(run):
+		env = append(env, "SANDBOX_INSTRUCTIONS="+runInstructions(run))
 	}
 	fmt.Printf("agent-runner: run %s: a task of %d bytes\n", run.ID, len(run.Task))
 	runCtx, cancel := context.WithCancel(w.ctx) // a cancel the watch sees stops the harness too

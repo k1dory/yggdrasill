@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -20,8 +19,6 @@ const (
 	maxTurnTools      = 64
 	maxTurnAskTimeout = 3600 // seconds; the sandbox stays awake while a request waits
 )
-
-var toolNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,127}$`)
 
 // permissionRank orders the modes from the widest.
 var permissionRank = map[string]int{harness.PermissionsAllow: 0, harness.PermissionsAsk: 1, harness.PermissionsDeny: 2}
@@ -127,8 +124,8 @@ func turnPermissions(p *model.TurnPermissions, profile string) (*model.TurnPermi
 			return nil, fmt.Errorf("%w: permissions: %s: at most %d tools", ErrBadRequest, l.name, maxTurnTools)
 		}
 		for _, t := range l.in {
-			if !toolNameRe.MatchString(t) {
-				return nil, fmt.Errorf("%w: permissions: %s: not a tool's name", ErrBadRequest, l.name)
+			if _, ok := harness.ParseToolRule(t); !ok {
+				return nil, fmt.Errorf("%w: permissions: %s: want a tool's name, or Edit(path) or Write(path) with a path relative to the agent's directory (** any path, * any name)", ErrBadRequest, l.name)
 			}
 		}
 		names := slices.Clone(l.in)

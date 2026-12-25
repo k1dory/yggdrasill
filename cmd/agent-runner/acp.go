@@ -45,9 +45,20 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 	defer stopProc()
 	// The instructions an agent reads from its own configuration (harness.instructions: file or
 	// env:NAME) are in place before it starts.
-	env, delivered, err := deliverInstructions(env, os.Getenv("HARNESS_INSTRUCTIONS"), os.Getenv("SANDBOX_INSTRUCTIONS"), os.Getenv("HOME"))
+	env, delivered, err := deliverInstructions(env, os.Getenv("HARNESS_INSTRUCTIONS"), runInstructions(run), os.Getenv("HOME"))
+	if ownInstructions(run) {
+		// They are the run's: the file has the profile's again after it.
+		defer func() {
+			_, _, _ = deliverInstructions(nil, os.Getenv("HARNESS_INSTRUCTIONS"), os.Getenv("SANDBOX_INSTRUCTIONS"), os.Getenv("HOME"))
+		}()
+	}
 	if err != nil {
 		c.postWhile(ctx, w.ctx, run.ID, []string{"[agent-runner] instructions: " + err.Error()})
+		return 1
+	}
+	profiled := &acpClient{permissions: os.Getenv("HARNESS_PERMISSIONS"), askTimeout: askTimeout(os.Getenv("HARNESS_ASK_TIMEOUT"))}
+	if err := profiled.settingsOf(run, cmdline); err != nil {
+		c.postWhile(ctx, w.ctx, run.ID, []string{notRun(err.Error())})
 		return 1
 	}
 	cmd := exec.CommandContext(procCtx, "/bin/sh", "-lc", cmdline)
@@ -112,9 +123,9 @@ func executeACP(ctx context.Context, c *client, run *model.Run, cmdline string, 
 	// told apart from the SDK's own updates in their place in the stream (Classify): the client
 	// has the wire before the connection delivers anything.
 	wire := acpx.NewWire(stdin, stdout, acpx.WireOptions{Notices: true, Compaction: true})
-	cl := &acpClient{emit: emit, permissions: os.Getenv("HARNESS_PERMISSIONS"), instructionsDelivered: delivered,
+	cl := &acpClient{emit: emit, permissions: profiled.permissions, gate: profiled.gate, files: profiled.files, instructionsDelivered: delivered,
 		usageDir: filepath.Join(os.Getenv("HOME"), ".sandbox-acp-usage"), tools: newToolIO(env), drafts: newDrafts(), wire: wire, systemPrompt: wire.SystemPrompt,
-		pending: acpx.NewPending(), askTimeout: askTimeout(os.Getenv("HARNESS_ASK_TIMEOUT")),
+		pending: acpx.NewPending(), askTimeout: profiled.askTimeout,
 		resumePrompt: envValue(env, "SANDBOX_RESUME_PROMPT"), emitRequest: spool.emitKept,
 		abort: func() {
 			_ = signalGroup(cmd, syscall.SIGKILL)
@@ -340,6 +351,10 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	if init.AgentInfo != nil {
 		s.agent = init.AgentInfo.Name
 	}
+	if cl.gate != nil && !strings.HasSuffix(s.agent, cl.gate.agent) {
+		emit(notRun(fmt.Sprintf("the agent calls itself %q, and is not known to follow permissions of a message", s.agent)))
+		return s, false
+	}
 	s.canClose = init.AgentCapabilities.SessionCapabilities.Close != nil
 	// The profile names the agent's authentication method (spec.harness.auth_method): an API key
 	// in the environment, say. Without one the agent is not asked, and one that needs it refuses
@@ -388,13 +403,17 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	// then survive the agent compacting its context, which a prefix of the first prompt may not. A
 	// system prompt is not part of the session's history, so a loaded or resumed session gets it
 	// again.
-	instructions := strings.TrimSpace(os.Getenv("SANDBOX_INSTRUCTIONS"))
+	instructions := strings.TrimSpace(runInstructions(run))
 	switch {
 	case instructions == "":
 	case cl.instructionsDelivered:
 		s.instructions, instructions = true, ""
 	case cl.systemPrompt != nil && cl.systemPrompt():
 		s.instructions = true
+	case ownInstructions(run):
+		// Ahead of the prompt they would be part of the conversation, and hold for all of it.
+		emit(notRun("the agent takes no instructions beside the message"))
+		return s, false
 	default:
 		instructions = ""
 	}
@@ -402,6 +421,14 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 	profileMeta, err := profileSessionMeta(os.Getenv("HARNESS_SESSION_META"))
 	if err != nil {
 		notice("%v: not passed", err)
+	}
+	mode := os.Getenv("HARNESS_MODE")
+	if cl.gate != nil {
+		mode = cl.gate.mode()
+		if profileMeta, err = cl.gate.sessionMeta(profileMeta); err != nil {
+			emit(notRun(err.Error()))
+			return s, false
+		}
 	}
 	meta := acpx.SessionMeta(profileMeta, instructions)
 
@@ -456,8 +483,14 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 			emit(harness.SessionReset(run.Session, string(ns.SessionId)).String())
 		}
 	}
-	st = configureACPSession(func() (context.Context, context.CancelFunc) { return call(setup) }, conn, s.id, st, acpSettings{mode: os.Getenv("HARNESS_MODE"), model: os.Getenv("SANDBOX_MODEL"),
+	st = configureACPSession(func() (context.Context, context.CancelFunc) { return call(setup) }, conn, s.id, st, acpSettings{mode: mode, model: os.Getenv("SANDBOX_MODEL"),
 		thoughtLevel: os.Getenv("HARNESS_THOUGHT_LEVEL")}, notice)
+	if cl.gate != nil {
+		if err := cl.arm(st); err != nil {
+			emit(notRun(err.Error()))
+			return s, false
+		}
+	}
 	cl.setModel(selectedModel(st.Options))
 	cl.setOptions(st.Options)
 	return s, true
@@ -532,6 +565,8 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 	}
 	prompt := firstPrompt(run, sess.fresh, instructions, cl.resumePrompt, cl.isCommand)
 	turnTimeout := acpTurnTimeout()
+	cl.noteFiles(harness.AttachedUploads(prompt))
+	unanswered := 0 // turns in a row that ended on a request nobody answered
 	for {
 		cl.takeRefusal() // one of an earlier turn says nothing about this one
 		inputs.turnFor(models.now)
@@ -571,6 +606,12 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 		if resp.StopReason == acp.StopReasonCancelled && (ctx.Err() != nil || overran || !cl.takeRefusal()) {
 			return 1
 		}
+		if cl.takeUnanswered() && resp.StopReason == acp.StopReasonCancelled && unanswered < maxAfterTimeout && inputs.waiting() == 0 {
+			unanswered++
+			prompt = afterTimeout
+			continue
+		}
+		unanswered = 0
 		chat.turnEnded()
 		next, ok := inputs.nextMessage(ctx)
 		for ok && !models.to(next.model, next.ids()) {
@@ -582,6 +623,7 @@ func driveACP(ctx context.Context, conn acpConn, cl *acpClient, run *model.Run, 
 		}
 		// A message that waited for this turn is a new turn: the idle clock stops until it ends.
 		chat.sent()
+		cl.noteFiles(harness.AttachedUploads(next.text))
 		prompt = escapeACPPrompt(next.text, cl.isCommand)
 	}
 }
@@ -967,6 +1009,10 @@ type acpClient struct {
 	costSeen bool
 	model    string                    // the model selected in the session, as the agent says ("": it does not)
 	options  []acp.SessionConfigOption // the session's configuration as the agent last stated it
+	gate     *turnGate                 // the run has permissions of its own; nil: the profile's
+	toolOf   map[string]string         // Claude's name of the tool, by tool call (toolName)
+	files    map[string]bool           // the conversation's attachments, absolute (readsAttachment)
+	timedOut bool                      // a request of the current turn got no answer in time (takeUnanswered)
 	refused  bool                      // a permission request of the current turn was not granted (takeRefusal)
 }
 
@@ -977,6 +1023,16 @@ func (a *acpClient) takeRefusal() bool {
 	was := a.refused
 	a.refused = false
 	return was
+}
+
+// takeUnanswered reports whether, under permissions of the run's own, a request of the turn was
+// refused for want of an answer since the last call.
+func (a *acpClient) takeUnanswered() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	was := a.timedOut
+	a.timedOut = false
+	return was && a.gate != nil
 }
 
 var _ acp.Client = (*acpClient)(nil)
@@ -1076,11 +1132,15 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		return nil
 	}
 	// So is the model: it may be changed during the session (a command, a fallback).
+	if u.CurrentModeUpdate != nil {
+		a.modeChangedLocked(string(u.CurrentModeUpdate.CurrentModeId))
+	}
 	if u.ConfigOptionUpdate != nil {
 		if m := selectedModel(u.ConfigOptionUpdate.ConfigOptions); m != "" {
 			a.model = m
 		}
 		a.options = u.ConfigOptionUpdate.ConfigOptions
+		a.modeChangedLocked(optionMode(a.options))
 		return nil
 	}
 	// The agent's commands are state, whenever they come (a load announces them too).
@@ -1140,6 +1200,7 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		l := harness.ACPLine{Type: harness.ACPToolCall, ToolCallID: string(tc.ToolCallId), Title: tc.Title,
 			Kind: string(tc.Kind), Status: string(tc.Status)}
 		a.withDiffsLocked(&l, acpDiffs(tc.Content))
+		a.nameToolLocked(l.ToolCallID, tc.Meta)
 		a.tools.saw(l.ToolCallID, tc.RawInput, tc.RawOutput, tc.Content, tc.Locations)
 		a.tools.put(&l)
 		a.emit(l.String())
@@ -1263,11 +1324,25 @@ func (a *acpClient) RequestPermission(ctx context.Context, p acp.RequestPermissi
 		l.Title = *p.ToolCall.Title
 	}
 	diffs := acpDiffs(p.ToolCall.Content)
-	if a.permissions == harness.PermissionsAsk {
+	permissions := a.permissions
+	var tool string
+	if a.gate != nil && a.gate.agent == harness.AgentClaude {
+		tool = a.toolName(ctx, p.ToolCall)
+	}
+	switch {
+	case a.gate != nil && !a.gate.permits(tool, p.ToolCall):
+		permissions = harness.PermissionsDeny
+	case permissions != harness.PermissionsAllow && tool == "Read" && a.readsAttachment(p.ToolCall):
+		permissions = harness.PermissionsAllow
+	}
+	if permissions == harness.PermissionsAsk {
+		if a.gate != nil {
+			p.Options = onceOnly(p.Options)
+		}
 		return a.askPermission(ctx, p, l, diffs)
 	}
 	want := []acp.PermissionOptionKind{acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindAllowAlways}
-	if a.permissions == harness.PermissionsDeny {
+	if permissions == harness.PermissionsDeny {
 		want = []acp.PermissionOptionKind{acp.PermissionOptionKindRejectOnce, acp.PermissionOptionKindRejectAlways}
 	}
 	out := acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}
@@ -1324,8 +1399,19 @@ func (a *acpClient) askPermission(ctx context.Context, p acp.RequestPermissionRe
 			a.notice("request %s: %v: refused", req.ID, err)
 		}
 	}
+	if by == "timeout" && a.gate != nil {
+		// The agent's own "no", when it has one: it goes on with the turn if it can.
+		for _, o := range p.Options {
+			if o.Kind == acp.PermissionOptionKindRejectOnce {
+				resp.Outcome = acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: o.OptionId}}
+				outcome = string(o.Kind)
+				break
+			}
+		}
+	}
 	l.Decision = outcome
 	a.mu.Lock()
+	a.timedOut = a.timedOut || by == "timeout"
 	a.refused = a.refused || !granted(outcome)
 	a.emit(l.String())
 	a.emit(harness.ACPLine{Type: harness.ACPResolved, RequestID: req.ID, Outcome: outcome, By: by}.String())
