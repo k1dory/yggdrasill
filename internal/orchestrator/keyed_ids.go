@@ -138,9 +138,10 @@ func (o *Orchestrator) insertRun(ctx context.Context, r *model.Run) error {
 
 // A keyed message's delivery is recorded on its reservation (store.KeyedResults), so every
 // attempt of the request delivers it once: as input to a run in progress, joined to a queued
-// task, or as a new run. The note is written under Say's sandbox lock right after the delivery
-// and checked under it before one; a new run is found by its keyed id as well, should the note
-// be missing. It lives as long as the reservation does.
+// task, or as a new run. The note is checked under Say's sandbox lock before a delivery. For a
+// message that joins an existing run it is written in the delivery's transaction (saidWith): nothing
+// else would tell a retry of it. A new run is found by its keyed id, so its note may follow it
+// (recordSaid) and be missing. It lives as long as the reservation does.
 type saidRecord struct {
 	Run   string   `json:"run"` // "": not delivered yet, only Files are known
 	How   string   `json:"how"`
@@ -220,7 +221,18 @@ func (o *Orchestrator) keyedSaid(ctx context.Context, sandboxID string) (run *mo
 	return run, how, waits, true, nil
 }
 
-// recordSaid notes a keyed message's delivery. On a context of its own: the delivery has
+// saidWith is the note of a keyed message joining run runID, for the store to write with it; nil
+// without a key.
+func saidWith(ctx context.Context, runID string, files []string) *store.KeyedSaid {
+	seed := keyedSeed(ctx)
+	if seed == "" {
+		return nil
+	}
+	b, _ := json.Marshal(saidRecord{Run: runID, How: DeliveredInput, Files: files})
+	return &store.KeyedSaid{Seed: seed, Note: string(b)}
+}
+
+// recordSaid notes the new run a keyed message became. On a context of its own: the delivery has
 // happened, and a client that hangs up now must not leave its retry to deliver it again.
 func (o *Orchestrator) recordSaid(ctx context.Context, sandboxID string, run *model.Run, how string, files []string) {
 	seed := keyedSeed(ctx)

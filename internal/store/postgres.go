@@ -738,18 +738,27 @@ func (p *Postgres) ListRuns(ctx context.Context, sandboxID string) ([]*model.Run
 	return p.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE sandbox_id=$1 ORDER BY created_at`, sandboxID)
 }
 
-func (p *Postgres) AppendQueuedTask(ctx context.Context, runID, text string) (*model.Run, error) {
-	// The status condition is re-checked against a concurrent claim: once the runner has the
-	// run, nothing is appended.
-	r, err := scanRun(p.pool.QueryRow(ctx, `UPDATE runs SET task = task || $2 WHERE id=$1 AND status=$3
-		RETURNING `+runCols, runID, text, model.RunQueued))
+func (p *Postgres) AppendQueuedTask(ctx context.Context, runID, text string, said *KeyedSaid) (r *model.Run, err error) {
+	err = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := noteSaidTx(ctx, tx, said, ""); err != nil {
+			return err
+		}
+		// The status condition is re-checked against a concurrent claim: once the runner has the
+		// run, nothing is appended.
+		r, err = scanRun(tx.QueryRow(ctx, `UPDATE runs SET task = task || $2 WHERE id=$1 AND status=$3
+			RETURNING `+runCols, runID, text, model.RunQueued))
+		return err
+	})
 	if errors.Is(err, ErrNotFound) {
 		if _, gerr := p.GetRun(ctx, runID); gerr != nil {
 			return nil, gerr
 		}
 		return nil, ErrConflict
 	}
-	return r, err
+	if err != nil {
+		return nil, err // the commit's too: whether it was appended is not known
+	}
+	return r, nil
 }
 
 func (p *Postgres) QueuedRun(ctx context.Context, sandboxID string) (*model.Run, error) {
@@ -2579,8 +2588,9 @@ func (p *Postgres) KeyedResult(ctx context.Context, seed string) (created, said 
 }
 
 func (p *Postgres) NoteKeyedSaid(ctx context.Context, seed, said string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE idempotency SET said=$2 WHERE seed=$1 AND seed <> ''`, seed, said)
-	return err
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		return noteSaidTx(ctx, tx, &KeyedSaid{Seed: seed, Note: said}, saidRun(said))
+	})
 }
 
 func (p *Postgres) CreateKeyedRun(ctx context.Context, r *model.Run, e *model.Event) error {

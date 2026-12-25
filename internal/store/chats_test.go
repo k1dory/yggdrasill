@@ -52,7 +52,7 @@ func TestChatsAndWhatIsInThem(t *testing.T) {
 			if err := s.AppendEvent(ctx, &model.Event{SandboxID: sb, RunID: run, Type: model.EventRunOutput, Data: run}); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.AppendRunInput(ctx, &model.Event{SandboxID: sb, RunID: run, Type: model.EventInput, Data: run}); err != nil {
+			if err := s.AppendRunInput(ctx, &model.Event{SandboxID: sb, RunID: run, Type: model.EventInput, Data: run}, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

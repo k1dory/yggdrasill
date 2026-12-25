@@ -1116,12 +1116,12 @@ func (o *Orchestrator) Input(ctx context.Context, sandboxID, runID, text string)
 		if err := o.givesWay(ctx, sandboxID, runID); err != nil {
 			return err
 		}
-		return o.input(ctx, sandboxID, runID, text, nil)
+		return o.input(ctx, sandboxID, runID, text, nil, nil)
 	})
 }
 
-// input is Input under conversationLock.
-func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string, requested *string) error {
+// input is Input under conversationLock. said: recorded with the message (store.KeyedSaid).
+func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string, requested *string, said *store.KeyedSaid) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: text is required", ErrBadRequest)
 	}
@@ -1151,7 +1151,7 @@ func (o *Orchestrator) input(ctx context.Context, sandboxID, runID, text string,
 	} else if _, err := o.requestedModel(ctx, sb, e.Model); err != nil {
 		return err // the run is on a model its profile no longer allows
 	}
-	if err := o.Store.AppendRunInput(ctx, e); err != nil {
+	if err := o.Store.AppendRunInput(ctx, e, said); err != nil {
 		return err
 	}
 	o.publish([]*model.Event{e})

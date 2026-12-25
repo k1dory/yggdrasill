@@ -15,8 +15,9 @@ import (
 // that is being settled, and a runner is never handed one that a settle gave to the next run.
 type RunInputs interface {
 	// AppendRunInput appends e, an input event of the run e.RunID, while the run is queued or
-	// running; ErrConflict otherwise, ErrNotFound when it is absent.
-	AppendRunInput(ctx context.Context, e *model.Event) error
+	// running; ErrConflict otherwise, ErrNotFound when it is absent. said, when not nil, is
+	// recorded in the same transaction (see KeyedSaid).
+	AppendRunInput(ctx context.Context, e *model.Event, said *KeyedSaid) error
 	// OfferRunInputs records, before they are handed to the runner, that input events up to id
 	// through are. ErrConflict when the run is settled: its messages are not to be handed out.
 	OfferRunInputs(ctx context.Context, runID string, through int64) error
@@ -31,8 +32,11 @@ func raised(p *int64, to int64) *int64 {
 	return &to
 }
 
-func (p *Postgres) AppendRunInput(ctx context.Context, e *model.Event) error {
+func (p *Postgres) AppendRunInput(ctx context.Context, e *model.Event, said *KeyedSaid) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := noteSaidTx(ctx, tx, said, ""); err != nil {
+			return err
+		}
 		var tenant, slug string
 		var status model.RunStatus
 		// FOR SHARE: a settle of the run waits for this commit, or this waits for the settle's.
@@ -64,6 +68,27 @@ func (p *Postgres) TakeRunInputs(ctx context.Context, runID string, last int64) 
 	return err
 }
 
+// noteSaidTx records a keyed message's delivery in the transaction that makes it (see KeyedSaid).
+// over is the run whose note it may replace. It comes first in the transaction: the events lock, taken later, is not held while this waits for the row.
+func noteSaidTx(ctx context.Context, tx pgx.Tx, said *KeyedSaid, over string) error {
+	if said == nil {
+		return nil
+	}
+	var note string
+	err := tx.QueryRow(ctx, `SELECT said FROM idempotency WHERE seed=$1 AND seed <> '' FOR UPDATE`, said.Seed).Scan(&note)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if run := saidRun(note); run != "" && run != over {
+		return ErrAlreadySaid
+	}
+	_, err = tx.Exec(ctx, `UPDATE idempotency SET said=$2 WHERE seed=$1 AND seed <> ''`, said.Seed, said.Note)
+	return err
+}
+
 // inputNotTakenTx is the run's input past what its harness took, in the settle's transaction: the run's
 // row is locked, so no message is on its way to it.
 func inputNotTakenTx(ctx context.Context, tx pgx.Tx, r *model.Run) ([]*model.Event, error) {
@@ -78,7 +103,7 @@ func inputNotTakenTx(ctx context.Context, tx pgx.Tx, r *model.Run) ([]*model.Eve
 	})
 }
 
-func (m *Memory) AppendRunInput(_ context.Context, e *model.Event) error {
+func (m *Memory) AppendRunInput(_ context.Context, e *model.Event, said *KeyedSaid) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.runs[e.RunID]
@@ -88,10 +113,29 @@ func (m *Memory) AppendRunInput(_ context.Context, e *model.Event) error {
 	if r.Status != model.RunQueued && r.Status != model.RunRunning {
 		return fmt.Errorf("%w: run is %s", ErrConflict, r.Status)
 	}
+	if err := m.noteSaidLocked(said, ""); err != nil {
+		return err
+	}
 	if e.Tenant == "" && e.Slug == "" {
 		e.Tenant, e.Slug = r.Tenant, r.Slug
 	}
 	m.appendEventLocked(e)
+	return nil
+}
+
+// noteSaidLocked is noteSaidTx: the last thing that can refuse the delivery, made under the same m.mu.
+func (m *Memory) noteSaidLocked(said *KeyedSaid, over string) error {
+	if said == nil {
+		return nil
+	}
+	v := m.idemBySeed(said.Seed)
+	if v == nil {
+		return nil
+	}
+	if run := saidRun(v.keyedSaid); run != "" && run != over {
+		return ErrAlreadySaid
+	}
+	v.keyedSaid = said.Note
 	return nil
 }
 
