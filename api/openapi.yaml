@@ -96,9 +96,11 @@ info:
       - *Not known*: 500, 502, 503, 504, no answer, and 409 with `Retry-After` (another attempt is in
         progress) or for a key an earlier release left unfinished. Repeat the same request under the
         same key until it gets another answer: it is delivered at most once.
-      - *Recorded*: 202, also when the sandbox could not be started: the run then waits in a sandbox
-        that sleeps or shows the failure, and starts with the next successful wake (a wake, a file
-        operation or the next message). Nothing retries that wake by itself.
+      - *Recorded*: 202, also when the sandbox could not be started: the run then waits. In
+        a sandbox in `error` the control plane starts the pod once more by itself; when that fails
+        too, the run ends as `failed`, with the reason in a `run.output` event (`[control plane] run
+        not started: …`) before its `run.finished`. In a sandbox that sleeps the run starts with the
+        next successful wake (a wake, a file operation or the next message).
     * Unknown routes and methods answer the same JSON error shape (404 / 405 with `Allow`).
     * **Rate limits**: `POST /v1/auth/ci` and failed bearer authentication are limited per source
       address (429 `rate_limited` with `Retry-After`, see `components/responses/RateLimited`).
@@ -339,8 +341,9 @@ paths:
       tags: [runs]
       summary: Queue a task for the agent; wakes a sleeping sandbox
       description: |
-        If waking the sandbox fails you still get 202: the run stays queued and starts on the next
-        successful wake; the sandbox shows the failure. Supports `Idempotency-Key`: a run under a key
+        If waking the sandbox fails you still get 202: the sandbox shows the failure, and the run
+        starts with the next attempt or ends as `failed` with the reason in its output; it does not
+        stay queued in a sandbox in `error`. Supports `Idempotency-Key`: a run under a key
         for which the sandbox may not be woken, because `max_awake` is reached, is 429
         `quota_exceeded` instead and is not queued (without a key it is queued and waits). Which
         errors mean that nothing was queued: see Idempotency above.
