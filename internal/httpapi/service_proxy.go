@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,9 @@ const (
 	maxServiceResponse = 25 << 20
 	serviceTimeout     = 60 * time.Second
 )
+
+// serviceBodyTimeout is how long the body of a request may take to arrive.
+var serviceBodyTimeout = serviceTimeout
 
 // serviceAnswer marks an answer of the service itself: without it the API answers.
 const serviceAnswer = "X-Service-Response"
@@ -47,32 +51,52 @@ func (p *Platform) serviceProxyRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /v1/sandboxes/{id}/ports", p.auth(p.listPorts))
 }
 
+// runningService is the service of the request in its running sandbox; else it answers.
+func (p *Platform) runningService(w http.ResponseWriter, r *http.Request) (*model.Sandbox, *model.Service, bool) {
+	sb, ok := p.sandbox(w, r)
+	if !ok {
+		return nil, nil, false
+	}
+	s, err := p.Orch.Store.GetService(r.Context(), sb.ID, r.PathValue("name"))
+	if err == nil && (sb.Status != model.StatusRunning || sb.IP == "") {
+		err = fmt.Errorf("%w: it is %s", orchestrator.ErrNotRunning, sb.Status)
+	}
+	if err != nil {
+		writeServiceErr(w, err)
+		return nil, nil, false
+	}
+	return sb, s, true
+}
+
 // proxyService passes a request to a declared service of the sandbox. It is the way to a service that
 // no preview may show: only the API's callers get here. What they show the API is not the service's to
 // see, and what the service answers may not act on the API's address.
 func (p *Platform) proxyService(w http.ResponseWriter, r *http.Request) {
-	sb, ok := p.sandbox(w, r)
-	if !ok {
-		return
-	}
-	s, err := p.Orch.Store.GetService(r.Context(), sb.ID, r.PathValue("name"))
-	if err != nil {
-		writeServiceErr(w, err)
+	if _, _, ok := p.runningService(w, r); !ok {
 		return
 	}
 	if r.Header.Get("Upgrade") != "" {
 		writeErr(w, http.StatusBadRequest, errors.New("a service is reached with plain HTTP requests only: no WebSocket"))
 		return
 	}
-	if sb.Status != model.StatusRunning || sb.IP == "" {
-		writeServiceErr(w, fmt.Errorf("%w: it is %s", orchestrator.ErrNotRunning, sb.Status))
-		return
-	}
 	// Whole before the service sees any of it: once an answer begins, the server reads no more of the
 	// request, and a service may answer while it still reads.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(serviceBodyTimeout))
 	body, err := readBody(w, r, maxServiceRequest)
+	_ = rc.SetReadDeadline(time.Time{})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		writeErrWith(w, http.StatusRequestTimeout, ErrorBody{Code: CodeTimeout}, errors.New("the request's body did not arrive in time"))
+		return
+	}
 	if err != nil {
 		writeBodyErr(w, err)
+		return
+	}
+	// Asked again: while the body came the sandbox may have gone to sleep, and its address to the pod
+	// of another one.
+	sb, s, ok := p.runningService(w, r)
+	if !ok {
 		return
 	}
 	p.Orch.Touch(r.Context(), sb.ID)
