@@ -1237,6 +1237,7 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		a.withDiffsLocked(&l, acpDiffs(tc.Content))
 		a.nameToolLocked(l.ToolCallID, tc.Meta)
 		a.tools.saw(l.ToolCallID, tc.RawInput, tc.RawOutput, tc.Content, tc.Locations)
+		l.Title = a.tools.titled(l.ToolCallID, l.Title)
 		a.tools.put(&l)
 		a.emit(l.String())
 	case u.ToolCallUpdate != nil:
@@ -1251,7 +1252,11 @@ func (a *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		}
 		a.tools.saw(l.ToolCallID, tu.RawInput, tu.RawOutput, tu.Content, tu.Locations)
 		if l.Status != "" || len(l.Diffs) > 0 {
+			l.Title = a.tools.titled(l.ToolCallID, l.Title)
 			a.tools.put(&l)
+			a.flushLocked()
+			a.emit(l.String())
+		} else if l.Title = a.tools.retitled(l.ToolCallID, l.Title); l.Title != "" {
 			a.flushLocked()
 			a.emit(l.String())
 		}
