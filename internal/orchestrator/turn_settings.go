@@ -65,7 +65,7 @@ func (o *Orchestrator) turnSettings(sb *model.Sandbox, t *model.TurnSettings) (*
 		case !utf8.ValidString(t.Instructions) || strings.ContainsRune(t.Instructions, 0):
 			return nil, fmt.Errorf("%w: instructions: not a text", ErrBadRequest)
 		case acp && harness.PermissionAgent(command) != harness.AgentClaude || !acp && !strings.Contains(command, "claude"):
-			// Codex, OpenCode and Hermes keep them in the conversation: they would hold for all of it.
+			// Codex and OpenCode write them into the conversation, where they stay; Hermes is not known not to.
 			return nil, fmt.Errorf("%w: instructions: of the harnesses only Claude can take them for one message", ErrBadRequest)
 		}
 		out.Instructions = t.Instructions

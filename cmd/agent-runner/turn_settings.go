@@ -127,7 +127,7 @@ var claudeAsks = []string{"Bash", "PowerShell", "Monitor", "Edit", "Write", "Not
 // claudeMeta is the profile's _meta with Claude's options for a run with settings: its system prompt
 // and tools are this run's own (Claude records those of a session's first request, and sends them
 // again whatever a later run says), and with a gate g it asks as the gate needs.
-func claudeMeta(profile map[string]any, g *turnGate) (map[string]any, error) {
+func claudeMeta(profile map[string]any, instructions string, g *turnGate) (map[string]any, error) {
 	// A copy by JSON: the maps inside are changed.
 	meta := map[string]any{}
 	if b, err := json.Marshal(profile); err != nil {
@@ -148,6 +148,22 @@ func claudeMeta(profile map[string]any, g *turnGate) (map[string]any, error) {
 		}
 		return o, nil
 	}
+	prompt, preset := meta["systemPrompt"].(map[string]any)
+	if instructions != "" || meta["systemPrompt"] == nil {
+		if !preset {
+			prompt = map[string]any{}
+		}
+		if instructions != "" {
+			prompt["append"] = instructions
+		}
+		meta["systemPrompt"], preset = prompt, true
+	}
+	if preset { // a text is the profile's own whole prompt, the same in every run
+		prompt["snapshot"] = false
+	}
+	if g == nil {
+		return meta, nil
+	}
 	claudeCode, err := object(meta, "claudeCode")
 	if err != nil {
 		return nil, err
@@ -155,10 +171,6 @@ func claudeMeta(profile map[string]any, g *turnGate) (map[string]any, error) {
 	options, err := object(claudeCode, "options")
 	if err != nil {
 		return nil, err
-	}
-	options["systemPromptSnapshot"] = false
-	if g == nil {
-		return meta, nil
 	}
 	settings, err := object(options, "settings")
 	if err != nil {

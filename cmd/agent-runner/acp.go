@@ -421,10 +421,11 @@ func openACPSession(ctx context.Context, conn acpConn, cl *acpClient, run *model
 		mode = cl.gate.mode()
 	}
 	if run.Settings != nil && claude {
-		if profileMeta, err = claudeMeta(profileMeta, cl.gate); err != nil {
+		if profileMeta, err = claudeMeta(profileMeta, instructions, cl.gate); err != nil {
 			emit(notRun(err.Error()))
 			return s, false
 		}
+		instructions = "" // in it
 	}
 	meta := acpx.SessionMeta(profileMeta, instructions)
 

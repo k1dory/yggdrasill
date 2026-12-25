@@ -7,7 +7,7 @@ import (
 
 // The agents whose permissions one message can narrow: started right, each asks before it edits a
 // file or runs a command, whatever the profile, the repository or its own state says. The runner sees
-// to that (cmd/agent-runner, turn_permissions.go) and the image check tries it on the real agents.
+// to that (cmd/agent-runner, turn_settings.go) and the image check tries it on the real agents.
 //
 // Not among them: OpenCode keeps "always allow" answers in its database, which a later deny does not
 // undo; Hermes asks only about the commands it takes for dangerous.
