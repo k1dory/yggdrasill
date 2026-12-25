@@ -500,7 +500,9 @@ cached for `cache_ttl` and only ever appear in the gateway's response to Caddy, 
   next repeat, which answers with the sandbox or run an earlier attempt created, never a second one (a
   sandbox deleted since is not made again: 409). A message is delivered once for all attempts:
   the delivery is recorded with it, and from then on another body under the key is refused (422) even
-  if the first attempt got no answer. Upgrade: a reservation an older release
+  if the first attempt got no answer. A keyed message or run refused with 429 `quota_exceeded`
+  (`max_awake`) is not recorded, and the repeat sends it; which other errors say so is listed under
+  Idempotency in `api/openapi.yaml`. Upgrade: a reservation an older release
   left unfinished is not run again (409 until it expires in 24h); check whether it took effect and use
   a new key.
   Issuing an API key (`POST /v1/tenants/{tenant}/keys`) takes the header too, but its secret is not
