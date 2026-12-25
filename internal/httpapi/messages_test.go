@@ -408,7 +408,7 @@ func TestACancelRacesTheNextRun(t *testing.T) {
 			p.post1(t, fields{"text": stays})
 			got := make(chan string)
 			go func() {
-				time.Sleep(time.Duration(i) * time.Millisecond)
+				time.Sleep(time.Duration(i*i) * time.Millisecond) // to 576 ms: before, during and after the claim
 				got <- p.cancel(t, m.MessageID)
 			}()
 			p.finish(t, 204, "X-Run-Last-Input", "0")
