@@ -404,6 +404,7 @@ paths:
     post:
       tags: [runs]
       summary: Cancel a queued or running run (the agent receives a run.cancel event and stops the harness)
+      description: Cancelling a run that a forced rollout interrupted cancels the run that continues it.
       responses:
         "200":
           description: Cancelled (or already finished)

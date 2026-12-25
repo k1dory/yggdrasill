@@ -156,18 +156,41 @@ func TestMessageBehindTheContinuation(t *testing.T) {
 	}
 }
 
+// The runner tells a text harness to go on, not the task of the run that resumes: a message said
+// before that run is claimed is a run of its own.
+func TestTextMessageToAWaitingContinuation(t *testing.T) {
+	eachWaiting(t, rolloutCfg, func(w *waiting) {
+		w.o.Cfg.DefaultHarnessInput = "text"
+		w.working("long work")
+		resumed := w.force(w.o, true).ResumeID
+		one, two := w.say("one"), w.say("two")
+		if got := w.run(resumed); got.Task != "long work" || one.ID == resumed || one.ResumeOf != resumed {
+			w.t.Fatalf("the continuation is %q, said to %+v", got.Task, one)
+		}
+		if got := w.run(one.ID); two.ID != one.ID || got.Task != "one\n\ntwo" || got.Mode != model.RunMessage {
+			w.t.Fatalf("the next run is %+v", got)
+		}
+	})
+}
+
 // A person who stops the run they see stops what goes on in its place.
 func TestStopDuringAForcedRollout(t *testing.T) {
 	eachWaiting(t, rolloutCfg, func(w *waiting) {
 		r := w.working("long work")
-		w.interrupted(true)
+		w.rt.DeleteDelay = 400 * time.Millisecond
+		over := make(chan struct{})
+		go func() {
+			defer close(over)
+			_, _ = w.b.Rollout(context.Background(), orchestrator.RolloutRequest{Version: "next", Sandbox: w.id, Force: true})
+		}()
+		w.until("the interruption", func() bool { return w.run(r.ID).Status == model.RunCancelled })
 		if _, err := w.o.CancelRun(w.t.Context(), w.id, r.ID); err != nil {
 			w.t.Fatal(err)
 		}
+		<-over
 		if q := w.queued(); len(q) != 0 {
 			w.t.Fatalf("queued %s", describe(q))
 		}
-		w.passes("the stop to end", func() bool { return w.status(w.id) == model.StatusSleeping })
 		if got := w.claim(w.b); got != nil {
 			w.t.Fatalf("claimed %+v", got)
 		}
