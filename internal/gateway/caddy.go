@@ -156,7 +156,7 @@ issuer internal
 {{ .Name }} {
 	import agent_mtls
 {{- range $.Optional }}
-	@no-{{ . }} header_regexp {{ . }} ^.http\.reverse_proxy\.
+	@no-{{ . }} header_regexp {{ . }} ^.http\.
 {{- end }}
 	route {
 		# the agent must not be able to forge identity headers or pre-set injected ones
