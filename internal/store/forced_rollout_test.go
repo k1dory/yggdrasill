@@ -101,6 +101,52 @@ func TestForcedRolloutOutlivesItsReplica(t *testing.T) {
 	}
 }
 
+// The old pod is not deleted: the cluster refuses, or does not answer in time. The continuation runs
+// once when a new pod takes the old one's place, and fails with the reason when none can.
+func TestForcedRolloutWhosePodStays(t *testing.T) {
+	for name, stays := range map[string]func(f *flakyRuntime){
+		"refused":   func(f *flakyRuntime) { f.SetFailDelete(errors.New("the cluster refused")) },
+		"timed out": func(f *flakyRuntime) { f.slowDelete = true },
+	} {
+		for _, replaced := range []bool{true, false} {
+			t.Run(name+map[bool]string{true: ", replaced", false: ", for good"}[replaced], func(t *testing.T) {
+				eachWaiting(t, rolloutCfg, func(w *waiting) {
+					r := w.working("long work")
+					w.rt.set(stays)
+					if !replaced {
+						w.rt.set(func(f *flakyRuntime) { f.create = errors.New("previous pod is still there") })
+					}
+					started := w.rt.created.Load()
+					item := w.force(w.o, true)
+					if item.Mode != model.RolloutForced || item.RunID != r.ID || item.ResumeID == "" || !strings.Contains(item.Reason, "delete pod") {
+						w.t.Fatalf("%+v", item)
+					}
+					if !replaced {
+						w.failed(item.ResumeID, "previous pod is still there")
+						if n := w.rt.created.Load() - started; n > 2 {
+							w.t.Fatalf("%d pods were started", n)
+						}
+						if got := w.claim(w.b); got != nil {
+							w.t.Fatalf("claimed %+v", got)
+						}
+						return
+					}
+					w.passes("the sandbox to start", func() bool { return w.status(w.id) == model.StatusRunning })
+					if n := w.rt.created.Load() - started; n != 1 {
+						w.t.Fatalf("%d pods were started", n)
+					}
+					if got := w.claim(w.b); got == nil || got.ID != item.ResumeID {
+						w.t.Fatalf("claimed %+v", got)
+					}
+					if got := w.claim(w.o); got != nil {
+						w.t.Fatalf("claimed again %+v", got)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A write that fails changes nothing: the run goes on and the version waits.
 func TestForcedRolloutThatIsNotWritten(t *testing.T) {
 	eachWaiting(t, rolloutCfg, func(w *waiting) {

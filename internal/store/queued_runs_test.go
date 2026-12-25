@@ -25,6 +25,7 @@ type flakyRuntime struct {
 	pending bool  // pods never become ready
 	created atomic.Int32
 
+	slowDelete               bool          // DeletePod takes longer than its caller waits
 	stuckDelete, stuckCreate chan struct{} // until closed the call does not return: its caller is gone
 }
 
@@ -51,8 +52,12 @@ func (f *flakyRuntime) CreatePod(ctx context.Context, sb *model.Sandbox) (string
 
 func (f *flakyRuntime) DeletePod(ctx context.Context, sb *model.Sandbox) error {
 	f.mu.Lock()
-	stuck := f.stuckDelete
+	stuck, slow := f.stuckDelete, f.slowDelete
 	f.mu.Unlock()
+	if slow {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if stuck != nil {
 		<-stuck
 		return errors.New("gone")
